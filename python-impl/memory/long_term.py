@@ -162,6 +162,41 @@ class LongTermMemory:
         scored.sort(key=lambda x: x[0], reverse=True)
         return [doc for _, doc in scored[:top_k]]
 
+    # ── 文档管理 ──
+
+    def count(self) -> int:
+        """获取文档总数"""
+        if self._collection is not None:
+            try:
+                return self._collection.count()
+            except Exception:
+                return len(self._documents)
+        return len(self._documents)
+
+    def delete_document(self, doc_id: str) -> bool:
+        """删除指定 ID 的文档"""
+        if self._collection is not None:
+            try:
+                self._collection.delete(ids=[doc_id])
+                return True
+            except Exception:
+                return False
+        return False
+
+    def clear(self) -> bool:
+        """清空集合中所有文档"""
+        if self._client is not None:
+            try:
+                self._client.delete_collection(self.collection_name)
+                self._collection = self._client.create_collection(
+                    name=self.collection_name,
+                    metadata={"hnsw:space": "cosine"},
+                )
+                return True
+            except Exception:
+                return False
+        return False
+
     # ── 持久化 ──
 
     def save(self):

@@ -7,10 +7,10 @@ from __future__ import annotations
 import os
 import uuid
 from contextlib import asynccontextmanager
-from typing import AsyncGenerator
+from typing import AsyncGenerator, Literal
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
@@ -28,7 +28,7 @@ load_dotenv()
 working_memory = WorkingMemory()
 short_term_memory = ShortTermMemory(redis_url=os.getenv("REDIS_URL", "redis://localhost:6379/0"))
 long_term_memory = LongTermMemory(persist_dir=os.getenv("CHROMA_PERSIST_DIR", "./vector_store/chroma_db"))
-mcp_server = create_default_tools(MCPToolServer())
+mcp_server = create_default_tools(MCPToolServer(), long_term_memory=long_term_memory)
 metrics = AgentMetrics()
 graph = None
 
@@ -177,6 +177,102 @@ async def get_metrics():
 @app.get("/health")
 async def health_check():
     return {"status": "healthy", "version": "1.0.0"}
+
+
+# ── 知识库管理 ──
+
+import csv
+import io
+import json
+import time
+
+from pydantic import BaseModel
+
+
+class KnowledgeImportResponse(BaseModel):
+    total: int
+    imported: int
+    doc_ids: list[str]
+    duration_ms: int
+
+
+@app.post("/api/knowledge/import", response_model=KnowledgeImportResponse)
+async def knowledge_import(
+    file: UploadFile = File(...),
+    format: str = Form("json"),
+    content_field: str = Form("content"),
+    source_field: str = Form(""),
+):
+    """上传文件导入知识库"""
+    if format not in ("xlsx", "json", "csv", "txt"):
+        raise HTTPException(status_code=400, detail=f"不支持的格式: {format}")
+
+    raw = await file.read()
+
+    start = time.time()
+    docs = []
+
+    if format == "json":
+        data = json.loads(raw)
+        if isinstance(data, dict):
+            data = [data]
+        for item in data:
+            content = item.get("content", "")
+            if content.strip():
+                docs.append({
+                    "content": content,
+                    "source": item.get("source", file.filename or "upload"),
+                    "metadata": item.get("metadata", {}),
+                })
+
+    elif format == "csv":
+        text = raw.decode("utf-8")
+        reader = csv.DictReader(io.StringIO(text))
+        source_name = source_field or file.filename or "upload"
+        for row in reader:
+            content = row.get(content_field, "")
+            if not content.strip():
+                continue
+            source = row.get(source_field, source_name) if source_field else source_name
+            metadata = {k: v for k, v in row.items() if k != content_field and k != source_field and v}
+            docs.append({"content": content, "source": source, "metadata": metadata})
+
+    elif format == "txt":
+        text = raw.decode("utf-8")
+        chunks = long_term_memory._chunk_text(text)
+        for chunk in chunks:
+            docs.append({
+                "content": chunk,
+                "source": file.filename or "upload",
+                "metadata": {},
+            })
+
+    else:
+        raise HTTPException(status_code=400, detail="xlsx 格式请使用命令行导入脚本")
+
+    if not docs:
+        return KnowledgeImportResponse(total=0, imported=0, doc_ids=[], duration_ms=0)
+
+    doc_ids = long_term_memory.add_documents_batch(docs)
+    elapsed = int((time.time() - start) * 1000)
+
+    return KnowledgeImportResponse(
+        total=len(docs),
+        imported=len(doc_ids),
+        doc_ids=doc_ids,
+        duration_ms=elapsed,
+    )
+
+
+@app.get("/api/knowledge/stats")
+async def knowledge_stats():
+    """知识库统计"""
+    return {
+        "collection": "long_term_memory",
+        "total_documents": long_term_memory.count(),
+        "embedding_dimension": 384,
+        "persist_dir": str(long_term_memory.persist_dir),
+    }
 
 
 if __name__ == "__main__":

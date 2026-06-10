@@ -190,8 +190,13 @@ class MCPToolServer:
         ]
 
 
-def create_default_tools(server: MCPToolServer) -> MCPToolServer:
+def create_default_tools(
+    server: MCPToolServer,
+    long_term_memory: Any | None = None,
+) -> MCPToolServer:
     """注册默认的MCP工具集"""
+    from memory.long_term import LongTermMemory
+    _memory = long_term_memory  # 供闭包使用
 
     @server.register(
         name="order_query",
@@ -228,6 +233,8 @@ def create_default_tools(server: MCPToolServer) -> MCPToolServer:
         category="knowledge",
     )
     async def knowledge_search(query: str, top_k: int = 3) -> list[dict]:
+        if _memory is not None:
+            return _memory.search(query, top_k=top_k)
         return [
             {"content": f"关于'{query}'的知识库文档片段", "source": "FAQ.md", "score": 0.95},
         ]
