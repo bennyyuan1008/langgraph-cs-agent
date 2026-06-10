@@ -8,7 +8,7 @@
   txt   - 纯文本目录 (自动分块)
 
 用法:
-  python scripts/import_knowledge.py --format xlsx --file data.xlsx --content-field 内容
+  python scripts/import_knowledge.py --format xlsx --file FAQ.xlsx --content-field 答案-文字部分 --prepend-fields 问题,相似问法
   python scripts/import_knowledge.py --format json --file faqs.json
   python scripts/import_knowledge.py --format csv --file products.csv --content-field description
   python scripts/import_knowledge.py --format txt --dir ./knowledge_base/
@@ -29,7 +29,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from memory.long_term import LongTermMemory
 
 
-def read_xlsx(file_path: str, content_field: str, source_field: str | None) -> list[dict]:
+def read_xlsx(
+    file_path: str,
+    content_field: str,
+    source_field: str | None,
+    prepend_fields: list[str] | None = None,
+) -> list[dict]:
     """读取 Excel (.xlsx) 文件"""
     try:
         import openpyxl
@@ -54,6 +59,16 @@ def read_xlsx(file_path: str, content_field: str, source_field: str | None) -> l
         content = record.pop(content_field, "")
         if not content.strip():
             continue
+
+        # 前置字段（如问题、相似问法）拼到 content 前面，提高检索匹配率
+        if prepend_fields:
+            prefix_parts = []
+            for field in prepend_fields:
+                val = record.pop(field, "")
+                if val.strip():
+                    prefix_parts.append(f"{field}：{val}")
+            if prefix_parts:
+                content = "\n".join(prefix_parts) + "\n答案：" + content
 
         source = record.pop(source_field, source_name) if source_field else source_name
         # 其余列作为 metadata
@@ -95,6 +110,7 @@ def read_csv(
     content_field: str,
     source_field: str | None,
     metadata_fields: list[str] | None,
+    prepend_fields: list[str] | None = None,
 ) -> list[dict]:
     """读取 CSV 文件"""
     source_name = source_field or Path(file_path).name
@@ -107,12 +123,21 @@ def read_csv(
             if not content.strip():
                 continue
 
+            # 前置字段拼到 content 前面
+            if prepend_fields:
+                prefix_parts = []
+                for field in prepend_fields:
+                    val = row.pop(field, "") if field in row else ""
+                    if val.strip():
+                        prefix_parts.append(f"{field}：{val}")
+                if prefix_parts:
+                    content = "\n".join(prefix_parts) + "\n答案：" + content
+
             source = row.get(source_field, source_name) if source_field else source_name
 
             if metadata_fields:
                 metadata = {k: row.get(k, "") for k in metadata_fields if k in row and row.get(k)}
             else:
-                # 排除 content 和 source 列，其余作为 metadata
                 metadata = {
                     k: v for k, v in row.items()
                     if k != content_field and k != source_field and v
@@ -161,6 +186,8 @@ def main():
                         help="内容字段名 (xlsx/csv 默认: content)")
     parser.add_argument("--source-field",
                         help="来源字段名 (可选，默认用文件名)")
+    parser.add_argument("--prepend-fields",
+                        help="前置到 content 的字段名列表，逗号分隔 (用于 FAQ 场景：问题+答案作为 content)")
     parser.add_argument("--metadata-fields", nargs="*",
                         help="元数据字段名列表 (csv 可选，不指定则用剩余列)")
     parser.add_argument("--persist-dir", default="./vector_store/chroma_db",
@@ -170,12 +197,15 @@ def main():
 
     args = parser.parse_args()
 
+    # 解析前置字段
+    prepend_fields = [f.strip() for f in args.prepend_fields.split(",")] if args.prepend_fields else None
+
     # 读取数据
     print(f"读取数据 ({args.format})...")
     if args.format == "xlsx":
         if not args.file:
             parser.error("xlsx 格式需要 --file 参数")
-        docs = read_xlsx(args.file, args.content_field, args.source_field)
+        docs = read_xlsx(args.file, args.content_field, args.source_field, prepend_fields)
     elif args.format == "json":
         if not args.file:
             parser.error("json 格式需要 --file 参数")
@@ -183,7 +213,7 @@ def main():
     elif args.format == "csv":
         if not args.file:
             parser.error("csv 格式需要 --file 参数")
-        docs = read_csv(args.file, args.content_field, args.source_field, args.metadata_fields)
+        docs = read_csv(args.file, args.content_field, args.source_field, args.metadata_fields, prepend_fields)
     elif args.format == "txt":
         if not args.dir:
             parser.error("txt 格式需要 --dir 参数")

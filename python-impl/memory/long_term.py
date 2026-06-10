@@ -14,6 +14,8 @@ from typing import Any
 
 import numpy as np
 
+from memory.bge_embedding import BGEOnnxEmbedding
+
 try:
     import chromadb
 except ImportError:
@@ -28,7 +30,7 @@ class LongTermMemory:
     - 向量化存储，支持语义相似度检索
     - Chroma 自动持久化到磁盘，跨会话保持
     - 支持增量更新和批量导入
-    - 生产环境可切换为 OpenAI Embedding 或其他后端
+    - 使用 BGE 中文 ONNX 模型做 embedding
 
     文档分块策略：
     - 固定长度分块 (512 tokens) + 重叠窗口 (128 tokens)
@@ -39,9 +41,11 @@ class LongTermMemory:
         self,
         persist_dir: str = "./vector_store/chroma_db",
         collection_name: str = "long_term_memory",
+        embed_fn: Any | None = None,
     ):
         self.persist_dir = Path(persist_dir)
         self.collection_name = collection_name
+        self._embed_fn = embed_fn
         self._documents: list[dict[str, Any]] = []
         self._client = None
         self._collection = None
@@ -56,14 +60,24 @@ class LongTermMemory:
             self._collection = None
             return
 
+        # 初始化 embedding 函数（默认 BGE 中文 ONNX）
+        if self._embed_fn is None:
+            try:
+                self._embed_fn = BGEOnnxEmbedding()
+            except Exception as e:
+                print(f"[LongTermMemory] BGE ONNX 加载失败: {e}")
+                self._embed_fn = None
+
         try:
             self.persist_dir.parent.mkdir(parents=True, exist_ok=True)
             self._client = chromadb.PersistentClient(path=str(self.persist_dir))
+            # 不传 embedding_function，我们自己算向量
             self._collection = self._client.get_or_create_collection(
                 name=self.collection_name,
                 metadata={"hnsw:space": "cosine"},
             )
-        except Exception:
+        except Exception as e:
+            print(f"[LongTermMemory] Chroma 初始化失败: {e}")
             self._client = None
             self._collection = None
 
@@ -80,7 +94,20 @@ class LongTermMemory:
             "metadata": metadata or {},
         }
 
-        if self._collection is not None:
+        if self._collection is not None and self._embed_fn is not None:
+            # 手动计算向量后传入，绕过 Chroma 的 embedding_function 机制
+            embedding = np.array(self._embed_fn([content]), dtype=np.float32)
+            self._collection.add(
+                embeddings=embedding,
+                documents=[content],
+                metadatas=[{
+                    "source": source,
+                    "metadata_json": json.dumps(metadata or {}, ensure_ascii=False),
+                }],
+                ids=[doc_id],
+            )
+        elif self._collection is not None:
+            # 没有自定义 embedding 时让 Chroma 用默认的
             self._collection.add(
                 documents=[content],
                 metadatas=[{
@@ -109,15 +136,30 @@ class LongTermMemory:
 
     # ── 检索 ──
 
+    def _embed_text(self, text: str) -> list[float]:
+        """将单条文本转为向量"""
+        if self._embed_fn is not None:
+            return self._embed_fn([text])[0]
+        return []
+
     def search(self, query: str, top_k: int = 5) -> list[dict]:
         """语义相似度检索"""
         if self._collection is not None:
             try:
-                results = self._collection.query(
-                    query_texts=[query],
-                    n_results=max(1, min(top_k, 20)),
-                    include=["documents", "metadatas", "distances"],
-                )
+                if self._embed_fn is not None:
+                    # 手动计算查询向量
+                    query_emb = np.array(self._embed_fn([query]), dtype=np.float32)
+                    results = self._collection.query(
+                        query_embeddings=query_emb,
+                        n_results=max(1, min(top_k, 20)),
+                        include=["documents", "metadatas", "distances"],
+                    )
+                else:
+                    results = self._collection.query(
+                        query_texts=[query],
+                        n_results=max(1, min(top_k, 20)),
+                        include=["documents", "metadatas", "distances"],
+                    )
 
                 output = []
                 for id_, doc, meta, dist in zip(
@@ -192,8 +234,10 @@ class LongTermMemory:
                     name=self.collection_name,
                     metadata={"hnsw:space": "cosine"},
                 )
+                self._documents.clear()
                 return True
-            except Exception:
+            except Exception as e:
+                print(f"[LongTermMemory] clear 失败: {e}")
                 return False
         return False
 
