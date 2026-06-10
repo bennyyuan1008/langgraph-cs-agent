@@ -115,7 +115,7 @@ smart-cs-multi-agent/
 ### 3.2 分层记忆系统
 - **工作记忆**：当前对话的中间推理状态（存于Agent State，进程内，零延迟）
 - **短期记忆**：最近N轮对话上下文（Redis, TTL 30分钟，滑动窗口淘汰）
-- **长期记忆**：用户画像+历史工单+知识库（向量数据库 FAISS/Milvus，持久化）
+- **长期记忆**：用户画像+历史工单+知识库（向量数据库 Chroma/Milvus，持久化）
 
 ### 3.3 MCP工具协议
 - 遵循 Model Context Protocol 标准，Agent通过 JSON-RPC 2.0 调用外部工具
@@ -161,7 +161,7 @@ smart-cs-multi-agent/
 - Supervisor模式 vs Peer-to-Peer模式的优劣？
 - ReAct框架原理？Tool Use的实现机制？
 - RAG的完整流程？文档分块策略对比？
-- 向量数据库选型（FAISS vs Milvus vs Pinecone）？
+- 向量数据库选型（Chroma vs Milvus vs Pinecone）？
 - 分层记忆系统如何设计？短期记忆淘汰策略？
 - MCP协议与传统API调用的区别？
 - OpenTelemetry在Agent系统中如何埋点？

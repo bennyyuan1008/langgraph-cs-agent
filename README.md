@@ -120,7 +120,7 @@
 |--------|----------|----------|------|------|
 | **工作记忆** | 进程内存 (dict) | 单次请求 | <1ms | 当前推理状态、路由决策上下文 |
 | **短期记忆** | Redis | TTL 30分钟 | 1-5ms | 多轮对话上下文（保留最近20轮） |
-| **长期记忆** | FAISS/Milvus 向量库 | 永久 | 10-50ms | 知识库、用户画像、历史工单 |
+| **长期记忆** | Chroma/Milvus 向量库 | 永久 | 10-50ms | 知识库、用户画像、历史工单 |
 
 ### 3. MCP 工具协议
 **什么是MCP？** Model Context Protocol，AI模型调用外部工具的标准协议，类似HTTP规范了Web通信。
@@ -191,7 +191,7 @@
 |------|----------|------|
 | **AI框架** | LangGraph / Spring AI / Eino | 多Agent编排 |
 | **LLM** | GPT-4o / Claude 3.5 | 大语言模型 |
-| **向量数据库** | FAISS (开发) / Milvus (生产) | 知识检索 |
+| **向量数据库** | Chroma (开发) / Milvus (生产) | 知识检索 |
 | **缓存** | Redis | 短期记忆、会话管理 |
 | **追踪** | OpenTelemetry + Jaeger | 全链路追踪 |
 | **API** | FastAPI / Spring Boot / Gin | REST接口 |

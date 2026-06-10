@@ -112,7 +112,7 @@ class AgentState(TypedDict):
 │  └── 用途: 多轮对话上下文                     │
 ├──────────────────────────────────────────────┤
 │  长期记忆 (Long-term Memory)                 │
-│  ├── 存储: FAISS / Milvus                    │
+│  ├── 存储: Chroma / Milvus                    │
 │  ├── 生命周期: 永久                           │
 │  ├── 延迟: 10-50ms                           │
 │  └── 用途: 知识库、用户画像、历史工单          │
@@ -225,7 +225,7 @@ class AgentState(TypedDict):
 
 ### 向量数据库对比
 
-| 维度 | FAISS | Milvus | Pinecone |
+| 维度 | Chroma | Milvus | Pinecone |
 |------|-------|--------|----------|
 | 部署方式 | 嵌入式 | 分布式 | SaaS |
 | 数据规模 | 千万级 | 百亿级 | 百亿级 |
