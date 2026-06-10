@@ -26,11 +26,11 @@ demo = gr.ChatInterface(
     chat,
     title="🤖 智能客服系统",
     description="基于 LangGraph 的多 Agent 智能客服",
-    theme="soft",
     examples=[
-        "你好，介绍一下理财产品",
+        "商品规格怎么设置？",
         "我要退款",
         "怎么开户？",
+        "门店异常处理按钮灰色",
     ],
 )
 
