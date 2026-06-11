@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="智能客服系统 — 基于 LangGraph 的多 Agent 智能客服">
+  <title>智能客服系统</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+
+  <!-- ─── Header ─── -->
+  <header>
+    <h1>🤖 智能客服系统</h1>
+    <p>基于 LangGraph 的多 Agent 智能客服</p>
+  </header>
+
+  <!-- ─── 聊天容器 ─── -->
+  <main id="chat-container"></main>
+
+  <!-- ─── 示例问题 ─── -->
+  <div class="example-chips">
+    <button class="example-chip" data-message="商品规格怎么设置？">📦 商品规格怎么设置？</button>
+    <button class="example-chip" data-message="我要退款">💳 我要退款</button>
+    <button class="example-chip" data-message="怎么开户？">📋 怎么开户？</button>
+    <button class="example-chip" data-message="门店异常处理按钮灰色">⚙️ 门店异常处理按钮灰色</button>
+    <button class="example-chip" data-message="你们有什么理财产品？">📈 你们有什么理财产品？</button>
+  </div>
+
+  <!-- ─── 状态栏 ─── -->
+  <div id="status-bar">就绪，请输入问题开始对话</div>
+
+  <!-- ─── 输入区域 ─── -->
+  <div id="input-area">
+    <div class="input-row">
+      <input
+        type="text"
+        id="message-input"
+        placeholder="请输入您的问题，按 Enter 发送..."
+        autocomplete="off"
+        aria-label="消息输入框"
+      >
+      <button id="send-btn" aria-label="发送">发送</button>
+      <button id="clear-btn" aria-label="清空对话">清空</button>
+    </div>
+  </div>
+
+  <!-- ─── 外部依赖: marked.js (Markdown 渲染) ─── -->
+  <script src="https://cdn.jsdelivr.net/npm/marked@15.0.4/marked.min.js"></script>
+  <!-- ─── 应用逻辑 ─── -->
+  <script src="/static/app.js"></script>
+
+</body>
+</html>

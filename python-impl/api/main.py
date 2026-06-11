@@ -9,10 +9,13 @@ import uuid
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator, Literal
 
+from pathlib import Path
+
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from agents.supervisor import create_supervisor_graph
@@ -20,7 +23,7 @@ from memory.working_memory import WorkingMemory
 from memory.short_term import ShortTermMemory
 from memory.long_term import LongTermMemory
 from mcp.mcp_server import MCPToolServer, create_default_tools
-from tracing.otel_config import init_tracer, AgentMetrics
+from tracing.otel_config import init_tracer, metrics
 
 load_dotenv()
 
@@ -29,7 +32,6 @@ working_memory = WorkingMemory()
 short_term_memory = ShortTermMemory(redis_url=os.getenv("REDIS_URL", "redis://localhost:6379/0"))
 long_term_memory = LongTermMemory(persist_dir=os.getenv("CHROMA_PERSIST_DIR", "./vector_store/chroma_db"))
 mcp_server = create_default_tools(MCPToolServer(), long_term_memory=long_term_memory)
-metrics = AgentMetrics()
 graph = None
 
 
@@ -273,6 +275,16 @@ async def knowledge_stats():
         "embedding_dimension": 384,
         "persist_dir": str(long_term_memory.persist_dir),
     }
+
+
+# ── 静态前端托管 ──────────────────────────────────────────
+STATIC_DIR = Path(__file__).parent / "static"
+if STATIC_DIR.exists():
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+    @app.get("/")
+    async def serve_frontend():
+        return FileResponse(STATIC_DIR / "index.html")
 
 
 if __name__ == "__main__":

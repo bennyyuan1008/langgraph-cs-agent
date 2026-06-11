@@ -108,6 +108,8 @@ def trace_agent_call(agent_name: str) -> Callable:
                     if isinstance(result, dict):
                         span.set_attribute("agent.result_keys", str(list(result.keys())))
 
+                    metrics.record_call(agent_name, duration_ms, True)
+
                     return result
 
                 except Exception as e:
@@ -116,6 +118,9 @@ def trace_agent_call(agent_name: str) -> Callable:
                     span.set_attribute("agent.success", False)
                     span.set_attribute("agent.error", str(e))
                     span.record_exception(e)
+
+                    metrics.record_call(agent_name, duration_ms, False)
+
                     raise
 
         return wrapper
@@ -148,3 +153,7 @@ class AgentMetrics:
                 "error_rate": errors / calls if calls > 0 else 0,
             }
         return summary
+
+
+# 全局共享的指标收集实例（供 @trace_agent_call 装饰器和 /api/metrics 共用）
+metrics = AgentMetrics()

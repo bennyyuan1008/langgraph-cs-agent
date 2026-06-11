@@ -6,9 +6,11 @@
 
 from __future__ import annotations
 
+import sqlite3
 import uuid
 from datetime import datetime
 from enum import Enum
+from pathlib import Path
 from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -66,15 +68,73 @@ TICKET_SYSTEM_PROMPT = """你是一个专业的工单处理Agent，负责处理�
 """
 
 
-class TicketStore:
-    """内存工单存储（生产环境应替换为数据库）"""
+_DB_PATH = Path(__file__).resolve().parent.parent / "data" / "tickets.db"
 
-    def __init__(self):
-        self._tickets: dict[str, dict] = {}
+
+class TicketStore:
+    """工单存储 — SQLite 持久化"""
+
+    def __init__(self, db_path: str | Path | None = None):
+        self._db_path = Path(db_path) if db_path else _DB_PATH
+        self._db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._init_db()
+
+    def _get_conn(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self._db_path))
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        return conn
+
+    def _init_db(self):
+        conn = self._get_conn()
+        try:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS tickets (
+                    ticket_id   TEXT PRIMARY KEY,
+                    type        TEXT NOT NULL,
+                    priority    TEXT NOT NULL,
+                    status      TEXT NOT NULL DEFAULT 'created',
+                    summary     TEXT NOT NULL,
+                    details     TEXT NOT NULL DEFAULT '',
+                    user_id     TEXT NOT NULL DEFAULT '',
+                    created_at  TEXT NOT NULL,
+                    updated_at  TEXT NOT NULL
+                )
+            """)
+            conn.commit()
+        finally:
+            conn.close()
+
+    def _row_to_dict(self, row: sqlite3.Row | None) -> dict | None:
+        if row is None:
+            return None
+        return {
+            "ticket_id": row["ticket_id"],
+            "type": row["type"],
+            "priority": row["priority"],
+            "status": row["status"],
+            "summary": row["summary"],
+            "details": row["details"],
+            "user_id": row["user_id"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
 
     def create(self, ticket_type: str, priority: str, summary: str, details: str, user_id: str) -> dict:
         ticket_id = f"TK-{datetime.now().strftime('%Y%m%d')}-{uuid.uuid4().hex[:6].upper()}"
-        ticket = {
+        now = datetime.now().isoformat()
+        conn = self._get_conn()
+        try:
+            conn.execute(
+                """INSERT INTO tickets (ticket_id, type, priority, status, summary, details, user_id, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (ticket_id, ticket_type, priority, TicketStatus.CREATED.value,
+                 summary, details, user_id, now, now),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        return self._row_to_dict({
             "ticket_id": ticket_id,
             "type": ticket_type,
             "priority": priority,
@@ -82,24 +142,45 @@ class TicketStore:
             "summary": summary,
             "details": details,
             "user_id": user_id,
-            "created_at": datetime.now().isoformat(),
-            "updated_at": datetime.now().isoformat(),
-        }
-        self._tickets[ticket_id] = ticket
-        return ticket
+            "created_at": now,
+            "updated_at": now,
+        })
 
     def query(self, ticket_id: str) -> dict | None:
-        return self._tickets.get(ticket_id)
+        conn = self._get_conn()
+        try:
+            row = conn.execute(
+                "SELECT * FROM tickets WHERE ticket_id = ?", (ticket_id,)
+            ).fetchone()
+            return self._row_to_dict(row)
+        finally:
+            conn.close()
 
     def query_by_user(self, user_id: str) -> list[dict]:
-        return [t for t in self._tickets.values() if t["user_id"] == user_id]
+        conn = self._get_conn()
+        try:
+            rows = conn.execute(
+                "SELECT * FROM tickets WHERE user_id = ? ORDER BY created_at DESC", (user_id,)
+            ).fetchall()
+            return [self._row_to_dict(r) for r in rows]
+        finally:
+            conn.close()
 
     def update_status(self, ticket_id: str, status: str) -> dict | None:
-        ticket = self._tickets.get(ticket_id)
-        if ticket:
-            ticket["status"] = status
-            ticket["updated_at"] = datetime.now().isoformat()
-        return ticket
+        now = datetime.now().isoformat()
+        conn = self._get_conn()
+        try:
+            conn.execute(
+                "UPDATE tickets SET status = ?, updated_at = ? WHERE ticket_id = ?",
+                (status, now, ticket_id),
+            )
+            conn.commit()
+            row = conn.execute(
+                "SELECT * FROM tickets WHERE ticket_id = ?", (ticket_id,)
+            ).fetchone()
+            return self._row_to_dict(row)
+        finally:
+            conn.close()
 
 
 class TicketHandlerAgent:
