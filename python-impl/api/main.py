@@ -12,7 +12,7 @@ from typing import AsyncGenerator, Literal
 from pathlib import Path
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -25,6 +25,11 @@ from memory.long_term import LongTermMemory
 from mcp.mcp_server import MCPToolServer, create_default_tools
 from tracing.otel_config import init_tracer, metrics
 
+from auth.enterprise_store import EnterpriseStore
+from auth.user_store import UserStore
+from auth.jwt_handler import create_access_token
+from auth.dependencies import get_current_enterprise, optional_current_enterprise
+
 load_dotenv()
 
 
@@ -32,6 +37,8 @@ working_memory = WorkingMemory()
 short_term_memory = ShortTermMemory(redis_url=os.getenv("REDIS_URL", "redis://localhost:6379/0"))
 long_term_memory = LongTermMemory(persist_dir=os.getenv("CHROMA_PERSIST_DIR", "./vector_store/chroma_db"))
 mcp_server = create_default_tools(MCPToolServer(), long_term_memory=long_term_memory)
+enterprise_store = EnterpriseStore()
+user_store = UserStore()
 graph = None
 
 
@@ -85,7 +92,6 @@ app.add_middleware(
 
 class ChatRequest(BaseModel):
     message: str
-    user_id: str = "anonymous"
     session_id: str | None = None
 
 
@@ -96,21 +102,82 @@ class ChatResponse(BaseModel):
     compliance_passed: bool
 
 
+class LoginRequest(BaseModel):
+    enterprise_id: str
+    username: str
+    password: str
+
+
+class LoginResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    enterprise_id: str
+    user_id: str
+    username: str
+    display_name: str
+    role: str
+    expires_in: int
+
+
+@app.post("/api/auth/login", response_model=LoginResponse)
+async def login(request: LoginRequest):
+    """企业用户登录"""
+    # 验证企业存在
+    ent = enterprise_store.get_by_id(request.enterprise_id)
+    if ent is None:
+        raise HTTPException(status_code=401, detail="企业ID或密码错误")
+
+    # 验证用户身份
+    ok, user = user_store.authenticate(
+        request.enterprise_id, request.username, request.password
+    )
+    if not ok:
+        raise HTTPException(status_code=401, detail="企业ID或密码错误")
+
+    # 签发 JWT
+    expiry_hours = int(os.getenv("JWT_EXPIRY_HOURS", "24"))
+    token = create_access_token(
+        data={
+            "sub": user["user_id"],
+            "enterprise_id": user["enterprise_id"],
+            "user_id": user["user_id"],
+            "username": user["username"],
+            "display_name": user["display_name"],
+            "role": user["role"],
+        },
+    )
+    return LoginResponse(
+        access_token=token,
+        enterprise_id=user["enterprise_id"],
+        user_id=user["user_id"],
+        username=user["username"],
+        display_name=user["display_name"],
+        role=user["role"],
+        expires_in=expiry_hours * 3600,
+    )
+
+
 @app.post("/api/chat", response_model=ChatResponse)
-async def chat(request: ChatRequest):
+async def chat(
+    request: ChatRequest,
+    enterprise: dict = Depends(get_current_enterprise),
+):
     """主聊天接口"""
     if graph is None:
         raise HTTPException(status_code=503, detail="系统初始化中")
 
+    enterprise_id = enterprise["enterprise_id"]
+    user_id = enterprise["user_id"]
     session_id = request.session_id or str(uuid.uuid4())
 
-    await short_term_memory.add_message(session_id, "user", request.message)
+    await short_term_memory.add_message(enterprise_id, user_id, session_id, "user", request.message)
 
     from langchain_core.messages import HumanMessage
 
     initial_state = {
         "messages": [HumanMessage(content=request.message)],
-        "user_id": request.user_id,
+        "enterprise_id": enterprise_id,
+        "user_id": user_id,
         "session_id": session_id,
         "intent": "",
         "sub_results": {},
@@ -129,7 +196,7 @@ async def chat(request: ChatRequest):
 
     final_response = result.get("final_response", "系统处理异常，请稍后重试")
 
-    await short_term_memory.add_message(session_id, "assistant", final_response)
+    await short_term_memory.add_message(enterprise_id, user_id, session_id, "assistant", final_response)
 
     return ChatResponse(
         response=final_response,
@@ -140,9 +207,14 @@ async def chat(request: ChatRequest):
 
 
 @app.get("/api/history/{session_id}")
-async def get_history(session_id: str):
+async def get_history(
+    session_id: str,
+    enterprise: dict = Depends(get_current_enterprise),
+):
     """获取对话历史"""
-    history = await short_term_memory.get_history(session_id)
+    history = await short_term_memory.get_history(
+        enterprise["enterprise_id"], enterprise["user_id"], session_id
+    )
     return {"session_id": session_id, "messages": history}
 
 
@@ -153,11 +225,21 @@ async def list_tools():
 
 
 @app.post("/api/tools/call")
-async def call_tool(request: dict):
+async def call_tool(
+    request: dict,
+    enterprise: dict = Depends(get_current_enterprise),
+):
     """MCP工具调用接口"""
+    arguments = request.get("arguments", {})
+    # 注入企业上下文
+    if "enterprise_id" not in arguments:
+        arguments["enterprise_id"] = enterprise["enterprise_id"]
+    if "user_id" not in arguments:
+        arguments["user_id"] = enterprise["user_id"]
+
     result = await mcp_server.call_tool(
         name=request.get("name", ""),
-        arguments=request.get("arguments", {}),
+        arguments=arguments,
     )
     return {
         "success": result.success,
@@ -204,11 +286,13 @@ async def knowledge_import(
     format: str = Form("json"),
     content_field: str = Form("content"),
     source_field: str = Form(""),
+    enterprise: dict = Depends(get_current_enterprise),
 ):
-    """上传文件导入知识库"""
+    """上传文件导入知识库（按企业隔离）"""
     if format not in ("xlsx", "json", "csv", "txt"):
         raise HTTPException(status_code=400, detail=f"不支持的格式: {format}")
 
+    enterprise_id = enterprise["enterprise_id"]
     raw = await file.read()
 
     start = time.time()
@@ -255,7 +339,7 @@ async def knowledge_import(
     if not docs:
         return KnowledgeImportResponse(total=0, imported=0, doc_ids=[], duration_ms=0)
 
-    doc_ids = long_term_memory.add_documents_batch(docs)
+    doc_ids = long_term_memory.add_documents_batch(docs, enterprise_id=enterprise_id)
     elapsed = int((time.time() - start) * 1000)
 
     return KnowledgeImportResponse(
@@ -267,11 +351,15 @@ async def knowledge_import(
 
 
 @app.get("/api/knowledge/stats")
-async def knowledge_stats():
-    """知识库统计"""
+async def knowledge_stats(
+    enterprise: dict = Depends(get_current_enterprise),
+):
+    """知识库统计（按企业）"""
+    ent_count = long_term_memory.count(enterprise_id=enterprise["enterprise_id"])
     return {
+        "enterprise_id": enterprise["enterprise_id"],
         "collection": "long_term_memory",
-        "total_documents": long_term_memory.count(),
+        "total_documents": ent_count,
         "embedding_dimension": 384,
         "persist_dir": str(long_term_memory.persist_dir),
     }
@@ -285,6 +373,10 @@ if STATIC_DIR.exists():
     @app.get("/")
     async def serve_frontend():
         return FileResponse(STATIC_DIR / "index.html")
+
+    @app.get("/login")
+    async def serve_login():
+        return FileResponse(STATIC_DIR / "login.html")
 
 
 if __name__ == "__main__":

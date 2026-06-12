@@ -2,6 +2,10 @@
 知识检索Agent — RAG知识库问答
 负责从向量数据库中检索相关文档，结合上下文生成准确回答。
 实现完整的RAG流程：Query改写 → 向量检索 → 重排序 → 上下文注入 → 生成回答。
+
+多租户支持：
+- 检索时从 state 中提取 enterprise_id
+- 调用 long_term_memory.search() 时按 enterprise_id 过滤
 """
 
 from __future__ import annotations
@@ -55,9 +59,11 @@ class KnowledgeRAGAgent:
         return response.content.strip()
 
     @trace_agent_call("rag_retrieve")
-    async def retrieve_documents(self, query: str, top_k: int = 5) -> list[dict]:
-        """从向量数据库检索相关文档"""
-        docs = self.long_term_memory.search(query, top_k=top_k)
+    async def retrieve_documents(
+        self, query: str, top_k: int = 5, enterprise_id: str | None = None
+    ) -> list[dict]:
+        """从向量数据库检索相关文档，支持企业级过滤"""
+        docs = self.long_term_memory.search(query, top_k=top_k, enterprise_id=enterprise_id)
         return docs
 
     @trace_agent_call("rag_rerank")
@@ -119,11 +125,12 @@ class KnowledgeRAGAgent:
         """
         完整RAG流程（作为Graph节点）：
         1. Query改写
-        2. 向量检索
+        2. 向量检索（按 enterprise_id 过滤）
         3. 重排序
         4. 生成回答
         """
         messages = state.get("messages", [])
+        enterprise_id = state.get("enterprise_id", None)
         if not messages:
             return state
 
@@ -131,7 +138,9 @@ class KnowledgeRAGAgent:
 
         rewritten_query = await self.rewrite_query(original_query)
 
-        raw_docs = await self.retrieve_documents(rewritten_query, top_k=5)
+        raw_docs = await self.retrieve_documents(
+            rewritten_query, top_k=5, enterprise_id=enterprise_id
+        )
 
         reranked_docs = await self.rerank_documents(rewritten_query, raw_docs, top_k=3)
 

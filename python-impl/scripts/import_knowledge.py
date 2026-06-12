@@ -194,6 +194,8 @@ def main():
                         help="Chroma 持久化目录")
     parser.add_argument("--collection", default="long_term_memory",
                         help="Chroma 集合名")
+    parser.add_argument("--enterprise-id", default="legacy",
+                        help="企业ID（默认 legacy，表示旧数据兼容）")
 
     args = parser.parse_args()
 
@@ -230,7 +232,7 @@ def main():
     # 导入到 Chroma
     memory = LongTermMemory(persist_dir=args.persist_dir, collection_name=args.collection)
     start = time.time()
-    doc_ids = memory.add_documents_batch(docs)
+    doc_ids = memory.add_documents_batch(docs, enterprise_id=args.enterprise_id)
     elapsed = time.time() - start
 
     # 统计结果

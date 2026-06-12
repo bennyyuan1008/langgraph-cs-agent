@@ -2,6 +2,11 @@
 工单处理Agent — 工单CRUD与流转
 负责创建、查询、更新工单，对接工单系统，处理退款/理赔/开户等业务办理类需求。
 通过MCP工具协议调用外部工单系统。
+
+多租户支持：
+- tickets 表加 enterprise_id / user_id 列
+- 创建工单记录所属企业和用户
+- 查询按企业隔离，企业管理员可查全部
 """
 
 from __future__ import annotations
@@ -68,7 +73,7 @@ TICKET_SYSTEM_PROMPT = """你是一个专业的工单处理Agent，负责处理�
 """
 
 
-_DB_PATH = Path(__file__).resolve().parent.parent / "data" / "tickets.db"
+_DB_PATH = Path(__file__).resolve().parent.parent / "data" / "system.db"
 
 
 class TicketStore:
@@ -101,6 +106,14 @@ class TicketStore:
                     updated_at  TEXT NOT NULL
                 )
             """)
+            # 多租户迁移：添加 enterprise_id 和 user_id 列（兼容旧表）
+            cursor = conn.execute("PRAGMA table_info(tickets)")
+            columns = [row[1] for row in cursor.fetchall()]
+            if "enterprise_id" not in columns:
+                conn.execute(
+                    "ALTER TABLE tickets ADD COLUMN enterprise_id TEXT NOT NULL DEFAULT 'legacy'"
+                )
+            # 旧 user_id 列已存在，但我们需要确认其语义兼容
             conn.commit()
         finally:
             conn.close()
@@ -108,7 +121,7 @@ class TicketStore:
     def _row_to_dict(self, row: sqlite3.Row | None) -> dict | None:
         if row is None:
             return None
-        return {
+        result = {
             "ticket_id": row["ticket_id"],
             "type": row["type"],
             "priority": row["priority"],
@@ -119,17 +132,33 @@ class TicketStore:
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
         }
+        # enterprise_id 可能不存在于旧表
+        try:
+            result["enterprise_id"] = row["enterprise_id"]
+        except (IndexError, KeyError):
+            result["enterprise_id"] = "legacy"
+        return result
 
-    def create(self, ticket_type: str, priority: str, summary: str, details: str, user_id: str) -> dict:
+    def create(
+        self,
+        ticket_type: str,
+        priority: str,
+        summary: str,
+        details: str,
+        user_id: str,
+        enterprise_id: str = "legacy",
+    ) -> dict:
         ticket_id = f"TK-{datetime.now().strftime('%Y%m%d')}-{uuid.uuid4().hex[:6].upper()}"
         now = datetime.now().isoformat()
         conn = self._get_conn()
         try:
             conn.execute(
-                """INSERT INTO tickets (ticket_id, type, priority, status, summary, details, user_id, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                """INSERT INTO tickets
+                       (ticket_id, type, priority, status, summary, details,
+                        user_id, enterprise_id, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (ticket_id, ticket_type, priority, TicketStatus.CREATED.value,
-                 summary, details, user_id, now, now),
+                 summary, details, user_id, enterprise_id, now, now),
             )
             conn.commit()
         finally:
@@ -142,6 +171,7 @@ class TicketStore:
             "summary": summary,
             "details": details,
             "user_id": user_id,
+            "enterprise_id": enterprise_id,
             "created_at": now,
             "updated_at": now,
         })
@@ -156,11 +186,24 @@ class TicketStore:
         finally:
             conn.close()
 
-    def query_by_user(self, user_id: str) -> list[dict]:
+    def query_by_user(self, enterprise_id: str, user_id: str) -> list[dict]:
         conn = self._get_conn()
         try:
             rows = conn.execute(
-                "SELECT * FROM tickets WHERE user_id = ? ORDER BY created_at DESC", (user_id,)
+                "SELECT * FROM tickets WHERE enterprise_id = ? AND user_id = ? ORDER BY created_at DESC",
+                (enterprise_id, user_id),
+            ).fetchall()
+            return [self._row_to_dict(r) for r in rows]
+        finally:
+            conn.close()
+
+    def query_by_enterprise(self, enterprise_id: str) -> list[dict]:
+        """查询企业下所有工单（管理员用）"""
+        conn = self._get_conn()
+        try:
+            rows = conn.execute(
+                "SELECT * FROM tickets WHERE enterprise_id = ? ORDER BY created_at DESC",
+                (enterprise_id,),
             ).fetchall()
             return [self._row_to_dict(r) for r in rows]
         finally:
@@ -213,7 +256,7 @@ class TicketHandlerAgent:
             }
 
     @trace_agent_call("ticket_create")
-    async def create_ticket(self, ticket_info: dict, user_id: str) -> str:
+    async def create_ticket(self, ticket_info: dict, user_id: str, enterprise_id: str) -> str:
         """创建工单"""
         ticket = self.ticket_store.create(
             ticket_type=ticket_info.get("ticket_type", "general"),
@@ -221,6 +264,7 @@ class TicketHandlerAgent:
             summary=ticket_info.get("summary", ""),
             details=ticket_info.get("details", ""),
             user_id=user_id,
+            enterprise_id=enterprise_id,
         )
 
         priority_label = {
@@ -268,6 +312,7 @@ class TicketHandlerAgent:
         """作为Graph节点处理状态"""
         messages = state.get("messages", [])
         user_id = state.get("user_id", "anonymous")
+        enterprise_id = state.get("enterprise_id", "legacy")
 
         if not messages:
             return state
@@ -280,7 +325,7 @@ class TicketHandlerAgent:
         if action == "query" and "ticket_id" in ticket_info:
             result = await self.query_ticket(ticket_info["ticket_id"])
         else:
-            result = await self.create_ticket(ticket_info, user_id)
+            result = await self.create_ticket(ticket_info, user_id, enterprise_id)
 
         return {
             **state,

@@ -3,6 +3,11 @@
  *
  * 依赖: marked.js (通过 CDN 加载, 用于 Markdown 渲染)
  * 无其他外部依赖, 纯原生 JavaScript
+ *
+ * 多租户支持:
+ * - 登录后从 localStorage 获取 JWT token
+ * - 所有请求带 Authorization header
+ * - 401 时自动跳转登录页
  */
 
 /* ============================================================
@@ -11,6 +16,11 @@
 const state = {
   sessionId: localStorage.getItem('cs_session_id') || '',
   isLoading: false,
+  token: localStorage.getItem('cs_token') || '',
+  enterpriseId: localStorage.getItem('cs_enterprise_id') || '',
+  userId: localStorage.getItem('cs_user_id') || '',
+  displayName: localStorage.getItem('cs_display_name') || '',
+  role: localStorage.getItem('cs_role') || '',
 }
 
 /* ============================================================
@@ -26,6 +36,8 @@ const clearBtn = $('#clear-btn')
 const statusBar = $('#status-bar')
 const exampleChips = $$('.example-chip')
 const exampleChipsContainer = $('.example-chips')
+const userBadge = $('#user-badge')
+const logoutBtn = $('#logout-btn')
 
 /* ============================================================
    工具函数
@@ -47,9 +59,34 @@ function escapeHtml(str) {
   return div.innerHTML
 }
 
+/** 获取认证请求头 */
+function authHeaders() {
+  const headers = { 'Content-Type': 'application/json' }
+  if (state.token) {
+    headers['Authorization'] = `Bearer ${state.token}`
+  }
+  return headers
+}
+
 /** 滚动到底部 */
 function scrollToBottom() {
   chatContainer.scrollTop = chatContainer.scrollHeight
+}
+
+/** 处理 401 未授权 */
+function handleUnauthorized() {
+  logout()
+}
+
+/** 登出 */
+function logout() {
+  // 清除所有认证信息
+  const keys = ['cs_token', 'cs_enterprise_id', 'cs_user_id', 'cs_username', 'cs_display_name', 'cs_role', 'cs_session_id']
+  for (const key of keys) {
+    localStorage.removeItem(key)
+  }
+  state.token = ''
+  window.location.href = '/login'
 }
 
 /* ============================================================
@@ -160,7 +197,13 @@ function showWelcome() {
 /** 从后端恢复历史 */
 async function loadHistory(sessionId) {
   try {
-    const resp = await fetch(`/api/history/${encodeURIComponent(sessionId)}`)
+    const resp = await fetch(`/api/history/${encodeURIComponent(sessionId)}`, {
+      headers: authHeaders(),
+    })
+    if (resp.status === 401) {
+      handleUnauthorized()
+      return
+    }
     if (!resp.ok) {
       // 404 或其它错误 → 静默重置
       clearLocalSession()
@@ -237,10 +280,9 @@ async function sendMessage() {
 
     const resp = await fetch('/api/chat', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders(),
       body: JSON.stringify({
         message: text,
-        user_id: 'web',
         session_id: sessionId,
       }),
       signal: controller.signal,
@@ -248,6 +290,11 @@ async function sendMessage() {
     clearTimeout(timeoutId)
 
     removeTypingIndicator()
+
+    if (resp.status === 401) {
+      handleUnauthorized()
+      return
+    }
 
     if (!resp.ok) {
       const errText = await resp.text().catch(() => '')
@@ -281,7 +328,7 @@ async function sendMessage() {
     } else if (err instanceof TypeError && err.message.includes('fetch')) {
       addMessage(
         'assistant',
-        '⚠️ **连接失败**：无法连接到后端服务（8001），请确认后端已启动。'
+        '⚠️ **连接失败**：无法连接到后端服务，请确认后端已启动。'
       )
       setStatus(undefined, '⚠️ 连接异常')
     } else {
@@ -321,6 +368,24 @@ function clearChat() {
    ============================================================ */
 
 function init() {
+  // 认证检查：无 token 则跳转登录
+  if (!state.token) {
+    window.location.href = '/login'
+    return
+  }
+
+  // 更新用户 badge
+  if (userBadge) {
+    const entName = state.enterpriseId
+    const display = state.displayName || state.userId
+    userBadge.textContent = `${entName} | ${display}`
+  }
+
+  // 显示退出按钮
+  if (logoutBtn) {
+    logoutBtn.style.display = ''
+  }
+
   // 页面加载时尝试恢复历史
   if (state.sessionId) {
     loadHistory(state.sessionId)
@@ -342,6 +407,10 @@ function init() {
   })
 
   clearBtn.addEventListener('click', clearChat)
+
+  if (logoutBtn) {
+    logoutBtn.addEventListener('click', logout)
+  }
 
   // 示例问题点击
   for (const chip of exampleChips) {

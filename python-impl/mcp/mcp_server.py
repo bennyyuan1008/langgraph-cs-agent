@@ -227,14 +227,15 @@ def create_default_tools(
             "properties": {
                 "query": {"type": "string", "description": "搜索查询"},
                 "top_k": {"type": "integer", "description": "返回数量", "default": 3},
+                "enterprise_id": {"type": "string", "description": "企业ID（自动注入）", "default": ""},
             },
             "required": ["query"],
         },
         category="knowledge",
     )
-    async def knowledge_search(query: str, top_k: int = 3) -> list[dict]:
+    async def knowledge_search(query: str, top_k: int = 3, enterprise_id: str = "") -> list[dict]:
         if _memory is not None:
-            return _memory.search(query, top_k=top_k)
+            return _memory.search(query, top_k=top_k, enterprise_id=enterprise_id or None)
         return [
             {"content": f"关于'{query}'的知识库文档片段", "source": "FAQ.md", "score": 0.95},
         ]
@@ -249,18 +250,22 @@ def create_default_tools(
                 "description": {"type": "string"},
                 "priority": {"type": "string", "enum": ["low", "medium", "high", "urgent"]},
                 "category": {"type": "string"},
+                "enterprise_id": {"type": "string", "description": "企业ID（自动注入）", "default": ""},
+                "user_id": {"type": "string", "description": "用户ID（自动注入）", "default": ""},
             },
             "required": ["title", "description"],
         },
         category="ticket",
     )
-    async def ticket_create(title: str, description: str, priority: str = "medium", category: str = "general") -> dict:
+    async def ticket_create(title: str, description: str, priority: str = "medium", category: str = "general", enterprise_id: str = "", user_id: str = "") -> dict:
         import uuid
         return {
             "ticket_id": f"TK-{uuid.uuid4().hex[:8].upper()}",
             "title": title,
             "status": "created",
             "priority": priority,
+            "enterprise_id": enterprise_id,
+            "user_id": user_id,
         }
 
     @server.register(

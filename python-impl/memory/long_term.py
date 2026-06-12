@@ -2,6 +2,11 @@
 长期记忆 — 基于 Chroma 向量数据库的持久化记忆
 存储用户画像、历史工单、知识库文档等需要持久化的信息。
 支持语义相似度检索，用于RAG知识检索Agent。
+
+多租户支持：
+- 所有文档 metadata 中存 enterprise_id
+- 检索时通过 where 过滤 enterprise_id
+- 同一企业内用户共享知识库
 """
 
 from __future__ import annotations
@@ -31,6 +36,7 @@ class LongTermMemory:
     - Chroma 自动持久化到磁盘，跨会话保持
     - 支持增量更新和批量导入
     - 使用 BGE 中文 ONNX 模型做 embedding
+    - metadata 中 enterprise_id 实现租户隔离
 
     文档分块策略：
     - 固定长度分块 (512 tokens) + 重叠窗口 (128 tokens)
@@ -83,7 +89,13 @@ class LongTermMemory:
 
     # ── 文档管理 ──
 
-    def add_document(self, content: str, source: str = "", metadata: dict | None = None) -> str:
+    def add_document(
+        self,
+        content: str,
+        source: str = "",
+        metadata: dict | None = None,
+        enterprise_id: str = "legacy",
+    ) -> str:
         """添加文档到向量库"""
         doc_id = hashlib.md5(content.encode()).hexdigest()[:12]
 
@@ -92,28 +104,29 @@ class LongTermMemory:
             "content": content,
             "source": source,
             "metadata": metadata or {},
+            "enterprise_id": enterprise_id,
+        }
+
+        chroma_metadata = {
+            "source": source,
+            "enterprise_id": enterprise_id,
+            "metadata_json": json.dumps(metadata or {}, ensure_ascii=False),
         }
 
         if self._collection is not None and self._embed_fn is not None:
-            # 手动计算向量后传入，绕过 Chroma 的 embedding_function 机制
+            # 手动计算向量后传入
             embedding = np.array(self._embed_fn([content]), dtype=np.float32)
             self._collection.add(
                 embeddings=embedding,
                 documents=[content],
-                metadatas=[{
-                    "source": source,
-                    "metadata_json": json.dumps(metadata or {}, ensure_ascii=False),
-                }],
+                metadatas=[chroma_metadata],
                 ids=[doc_id],
             )
         elif self._collection is not None:
             # 没有自定义 embedding 时让 Chroma 用默认的
             self._collection.add(
                 documents=[content],
-                metadatas=[{
-                    "source": source,
-                    "metadata_json": json.dumps(metadata or {}, ensure_ascii=False),
-                }],
+                metadatas=[chroma_metadata],
                 ids=[doc_id],
             )
         else:
@@ -122,7 +135,9 @@ class LongTermMemory:
 
         return doc_id
 
-    def add_documents_batch(self, documents: list[dict]) -> list[str]:
+    def add_documents_batch(
+        self, documents: list[dict], enterprise_id: str = "legacy"
+    ) -> list[str]:
         """批量添加文档"""
         doc_ids = []
         for doc in documents:
@@ -130,6 +145,7 @@ class LongTermMemory:
                 content=doc.get("content", ""),
                 source=doc.get("source", ""),
                 metadata=doc.get("metadata", {}),
+                enterprise_id=enterprise_id,
             )
             doc_ids.append(doc_id)
         return doc_ids
@@ -142,22 +158,31 @@ class LongTermMemory:
             return self._embed_fn([text])[0]
         return []
 
-    def search(self, query: str, top_k: int = 5) -> list[dict]:
-        """语义相似度检索"""
+    def search(
+        self, query: str, top_k: int = 5, enterprise_id: str | None = None
+    ) -> list[dict]:
+        """语义相似度检索，支持按 enterprise_id 过滤"""
         if self._collection is not None:
             try:
+                # 构建 where 过滤条件
+                where_filter = None
+                if enterprise_id is not None:
+                    where_filter = {"enterprise_id": enterprise_id}
+
                 if self._embed_fn is not None:
                     # 手动计算查询向量
                     query_emb = np.array(self._embed_fn([query]), dtype=np.float32)
                     results = self._collection.query(
                         query_embeddings=query_emb,
                         n_results=max(1, min(top_k, 20)),
+                        where=where_filter,
                         include=["documents", "metadatas", "distances"],
                     )
                 else:
                     results = self._collection.query(
                         query_texts=[query],
                         n_results=max(1, min(top_k, 20)),
+                        where=where_filter,
                         include=["documents", "metadatas", "distances"],
                     )
 
@@ -176,10 +201,13 @@ class LongTermMemory:
                     # Chroma 默认 L2 距离，归一化向量下转为余弦相似度
                     score = float(1 - dist / 2) if dist is not None else 0.0
 
+                    print(f"[CHROMA DIST] dist={dist:.4f}, score={score:.4f}, source={meta.get('source', '')}", flush=True)
+
                     output.append({
                         "id": id_,
                         "content": doc,
                         "source": meta.get("source", ""),
+                        "enterprise_id": meta.get("enterprise_id", "legacy"),
                         "metadata": metadata_dict,
                         "score": score,
                     })
@@ -206,13 +234,21 @@ class LongTermMemory:
 
     # ── 文档管理 ──
 
-    def count(self) -> int:
-        """获取文档总数"""
+    def count(self, enterprise_id: str | None = None) -> int:
+        """获取文档总数，可指定企业过滤"""
         if self._collection is not None:
             try:
+                if enterprise_id is not None:
+                    return len(self._collection.get(
+                        where={"enterprise_id": enterprise_id}
+                    ).get("ids", []))
                 return self._collection.count()
             except Exception:
+                if enterprise_id:
+                    return sum(1 for d in self._documents if d.get("enterprise_id") == enterprise_id)
                 return len(self._documents)
+        if enterprise_id:
+            return sum(1 for d in self._documents if d.get("enterprise_id") == enterprise_id)
         return len(self._documents)
 
     def delete_document(self, doc_id: str) -> bool:
@@ -255,12 +291,11 @@ class LongTermMemory:
             stacklevel=2,
         )
         if self._collection is not None:
-            # Chroma PersistentClient 会自动写入磁盘，无需手动触发
             pass
 
     # ── 知识库加载 ──
 
-    def load_knowledge_base(self, kb_dir: str) -> int:
+    def load_knowledge_base(self, kb_dir: str, enterprise_id: str = "legacy") -> int:
         """从目录批量加载知识库文档"""
         kb_path = Path(kb_dir)
         if not kb_path.exists():
@@ -275,6 +310,7 @@ class LongTermMemory:
                     content=chunk,
                     source=str(file_path.name),
                     metadata={"file": str(file_path)},
+                    enterprise_id=enterprise_id,
                 )
                 count += 1
 

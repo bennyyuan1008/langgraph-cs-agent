@@ -2,6 +2,10 @@
 Supervisor编排Agent — 中央协调者
 负责接收用户请求，根据意图路由到对应子Agent，汇总结果返回。
 采用LangGraph StateGraph实现，支持并行调度和Human-in-the-Loop断点。
+
+多租户支持：
+- AgentState 新增 enterprise_id / user_id
+- working_memory 调用时传递完整的企业+用户+会话三层 key
 """
 
 from __future__ import annotations
@@ -31,6 +35,7 @@ from tracing.otel_config import trace_agent_call
 class AgentState(TypedDict):
     """Supervisor编排的全局状态"""
     messages: Annotated[list[BaseMessage], add_messages]
+    enterprise_id: str
     user_id: str
     session_id: str
     intent: str
@@ -70,9 +75,11 @@ class SupervisorNode:
     async def route_decision(self, state: AgentState) -> AgentState:
         """分析用户意图，决定路由"""
         messages = state["messages"]
+        enterprise_id = state.get("enterprise_id", "")
+        user_id = state.get("user_id", "anonymous")
         session_id = state.get("session_id", "default")
 
-        context = self.working_memory.get_context(session_id)
+        context = self.working_memory.get_context(enterprise_id, user_id, session_id)
 
         routing_prompt = [
             SystemMessage(content=SUPERVISOR_SYSTEM_PROMPT),
@@ -91,7 +98,7 @@ class SupervisorNode:
         if intent not in valid_intents:
             intent = "knowledge_rag"
 
-        self.working_memory.update(session_id, {"last_intent": intent})
+        self.working_memory.update(enterprise_id, user_id, session_id, {"last_intent": intent})
 
         return {
             **state,
