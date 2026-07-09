@@ -5,6 +5,10 @@ FastAPI入口 — 提供REST API + SSE流式响应
 from __future__ import annotations
 
 import os
+
+# 关闭 ChromaDB 遥测（必须在 import chromadb 之前设置）
+os.environ.setdefault("ANONYMIZED_TELEMETRY", "False")
+
 import uuid
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator, Literal

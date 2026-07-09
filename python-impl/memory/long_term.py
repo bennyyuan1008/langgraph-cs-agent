@@ -19,6 +19,10 @@ from typing import Any
 
 import numpy as np
 
+# 关闭 ChromaDB 遥测，避免 PostHog 版本不兼容的 warning
+import os as _os
+_os.environ.setdefault("ANONYMIZED_TELEMETRY", "False")
+
 from memory.bge_embedding import BGEOnnxEmbedding
 
 try:
