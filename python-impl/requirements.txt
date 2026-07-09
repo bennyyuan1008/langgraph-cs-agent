@@ -21,4 +21,4 @@ numpy>=1.26.0
 # JWT Authentication
 pyjwt>=2.9.0
 passlib[bcrypt]>=1.7.4
-bcrypt>=4.0.0
+bcrypt>=4.0.0,<5.0.0
