@@ -131,11 +131,11 @@ async def lifespan(app: FastAPI):
 
     session_store.init_table()
 
-    # SqliteSaver context — 生命周期 = app 生命周期
+    # AsyncSqliteSaver — 异步调用 + 持久化，生命周期 = app 生命周期
     db_path = str(Path(__file__).resolve().parent.parent / "data" / "system.db")
     try:
-        from langgraph.checkpoint.sqlite import SqliteSaver
-        with SqliteSaver.from_conn_string(db_path) as checkpointer:
+        from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+        async with AsyncSqliteSaver.from_conn_string(db_path) as checkpointer:
             graph = create_supervisor_graph(
                 working_memory=working_memory,
                 short_term_memory=short_term_memory,
@@ -144,7 +144,6 @@ async def lifespan(app: FastAPI):
             )
             yield
     except Exception:
-        # SqliteSaver 不可用时回退到 MemorySaver
         from langgraph.checkpoint.memory import MemorySaver
         graph = create_supervisor_graph(
             working_memory=working_memory,
