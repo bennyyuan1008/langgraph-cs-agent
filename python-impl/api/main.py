@@ -34,6 +34,9 @@ from auth.user_store import UserStore
 from auth.jwt_handler import create_access_token
 from auth.dependencies import get_current_enterprise, optional_current_enterprise
 
+import sqlite3
+from datetime import datetime
+
 load_dotenv()
 
 
@@ -46,6 +49,76 @@ user_store = UserStore()
 graph = None
 
 
+# ── Session 持久化 ──
+
+_DB_PATH = Path(__file__).resolve().parent.parent / "data" / "system.db"
+
+
+class SessionStore:
+    """会话元数据持久化（SQLite）"""
+
+    def __init__(self, db_path: str = ""):
+        self._db_path = db_path or str(_DB_PATH)
+
+    def _get_conn(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self._db_path)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def init_table(self):
+        conn = self._get_conn()
+        try:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS sessions (
+                    session_id    TEXT NOT NULL,
+                    user_id       TEXT NOT NULL,
+                    enterprise_id TEXT NOT NULL,
+                    first_message TEXT NOT NULL DEFAULT '',
+                    msg_count     INTEGER NOT NULL DEFAULT 0,
+                    created_at    TEXT NOT NULL,
+                    updated_at    TEXT NOT NULL,
+                    PRIMARY KEY (session_id, user_id)
+                )
+            """)
+            conn.commit()
+        finally:
+            conn.close()
+
+    def upsert(self, session_id: str, user_id: str, enterprise_id: str,
+               message: str, msg_count: int):
+        now = datetime.now().isoformat()
+        conn = self._get_conn()
+        try:
+            conn.execute(
+                """INSERT INTO sessions
+                       (session_id, user_id, enterprise_id, first_message, msg_count, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(session_id, user_id) DO UPDATE SET
+                       msg_count = excluded.msg_count,
+                       updated_at = excluded.updated_at""",
+                (session_id, user_id, enterprise_id,
+                 message[:100] if msg_count == 1 else "",
+                 msg_count, now, now),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def list_by_user(self, user_id: str, limit: int = 20) -> list[dict]:
+        conn = self._get_conn()
+        try:
+            rows = conn.execute(
+                "SELECT * FROM sessions WHERE user_id = ? ORDER BY updated_at DESC LIMIT ?",
+                (user_id, limit),
+            ).fetchall()
+            return [dict(r) for r in rows]
+        finally:
+            conn.close()
+
+
+session_store = SessionStore()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """应用生命周期管理"""
@@ -56,13 +129,30 @@ async def lifespan(app: FastAPI):
         otlp_endpoint=os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT"),
     )
 
-    graph = create_supervisor_graph(
-        working_memory=working_memory,
-        short_term_memory=short_term_memory,
-        long_term_memory=long_term_memory,
-    )
+    session_store.init_table()
 
-    yield
+    # SqliteSaver context — 生命周期 = app 生命周期
+    db_path = str(Path(__file__).resolve().parent.parent / "data" / "system.db")
+    try:
+        from langgraph.checkpoint.sqlite import SqliteSaver
+        with SqliteSaver.from_conn_string(db_path) as checkpointer:
+            graph = create_supervisor_graph(
+                working_memory=working_memory,
+                short_term_memory=short_term_memory,
+                long_term_memory=long_term_memory,
+                checkpointer=checkpointer,
+            )
+            yield
+    except Exception:
+        # SqliteSaver 不可用时回退到 MemorySaver
+        from langgraph.checkpoint.memory import MemorySaver
+        graph = create_supervisor_graph(
+            working_memory=working_memory,
+            short_term_memory=short_term_memory,
+            long_term_memory=long_term_memory,
+            checkpointer=MemorySaver(),
+        )
+        yield
 
 
 app = FastAPI(
@@ -171,6 +261,7 @@ async def chat(
         "user_id": user_id,
         "session_id": session_id,
         "intent": "",
+        "gate_decision": "",
         "sub_results": {},
         "compliance_passed": True,
         "final_response": "",
@@ -186,13 +277,21 @@ async def chat(
         raise HTTPException(status_code=500, detail=f"处理失败: {str(e)}")
 
     final_response = result.get("final_response", "系统处理异常，请稍后重试")
+    gate_decision = result.get("gate_decision", "")
 
     await short_term_memory.add_message(enterprise_id, user_id, session_id, "assistant", final_response)
+
+    # 持久化会话元数据
+    try:
+        msg_count = len(result.get("messages", [])) // 2 + 1
+        session_store.upsert(session_id, user_id, enterprise_id, request.message, msg_count)
+    except Exception:
+        pass
 
     return ChatResponse(
         response=final_response,
         session_id=session_id,
-        intent=result.get("intent", "unknown"),
+        intent=gate_decision or result.get("intent", "unknown"),
         compliance_passed=result.get("compliance_passed", True),
     )
 
@@ -207,6 +306,15 @@ async def get_history(
         enterprise["enterprise_id"], enterprise["user_id"], session_id
     )
     return {"session_id": session_id, "messages": history}
+
+
+@app.get("/api/sessions")
+async def list_sessions(
+    enterprise: dict = Depends(get_current_enterprise),
+):
+    """列出当前用户的历史会话"""
+    sessions = session_store.list_by_user(enterprise["user_id"])
+    return {"sessions": sessions}
 
 
 @app.get("/api/tools")

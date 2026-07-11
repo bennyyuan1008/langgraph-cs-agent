@@ -22,3 +22,6 @@ numpy>=1.26.0
 pyjwt>=2.9.0
 passlib[bcrypt]>=1.7.4
 bcrypt>=4.0.0,<5.0.0
+
+# LangGraph SQLite Checkpoint
+langgraph-checkpoint-sqlite>=3.0.0

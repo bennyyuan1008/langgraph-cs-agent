@@ -9,45 +9,58 @@
 </head>
 <body>
 
-  <!-- ─── Header ─── -->
-  <header>
-    <div class="header-left">
-      <h1>🤖 智能客服系统</h1>
+  <!-- ─── 侧边栏：会话列表 ─── -->
+  <aside id="sidebar" class="sidebar">
+    <div class="sidebar-header">
+      <span>💬 历史会话</span>
+      <button id="new-chat-btn" class="new-chat-btn" title="新建会话">＋</button>
     </div>
-    <div class="header-right">
-      <span id="user-badge" class="user-badge"></span>
-      <button id="logout-btn" class="logout-btn" style="display:none">退出登录</button>
+    <div id="sessions-list" class="sessions-list"></div>
+  </aside>
+
+  <!-- ─── 主面板 ─── -->
+  <div class="main-panel">
+
+    <header>
+      <div class="header-left">
+        <button id="sidebar-toggle" class="sidebar-toggle" title="会话列表">☰</button>
+        <h1>🤖 智能客服系统</h1>
+      </div>
+      <div class="header-right">
+        <span id="user-badge" class="user-badge"></span>
+        <button id="logout-btn" class="logout-btn" style="display:none">退出登录</button>
+      </div>
+    </header>
+
+    <!-- ─── 聊天容器 ─── -->
+    <main id="chat-container"></main>
+
+    <!-- ─── 示例问题 ─── -->
+    <div class="example-chips">
+      <button class="example-chip" data-message="商品规格怎么设置？">📦 商品规格怎么设置？</button>
+      <button class="example-chip" data-message="我要退款">💳 我要退款</button>
+      <button class="example-chip" data-message="门店异常处理按钮灰色">⚙️ 门店异常处理按钮灰色</button>
+      <button class="example-chip" data-message="如何设置营销短信？">📈 如何设置营销短信？</button>
     </div>
-  </header>
 
-  <!-- ─── 聊天容器 ─── -->
-  <main id="chat-container"></main>
+    <!-- ─── 状态栏 ─── -->
+    <div id="status-bar">就绪，请输入问题开始对话</div>
 
-  <!-- ─── 示例问题 ─── -->
-  <div class="example-chips">
-    <button class="example-chip" data-message="商品规格怎么设置？">📦 商品规格怎么设置？</button>
-    <button class="example-chip" data-message="我要退款">💳 我要退款</button>
-    <button class="example-chip" data-message="怎么开户？">📋 怎么开户？</button>
-    <button class="example-chip" data-message="门店异常处理按钮灰色">⚙️ 门店异常处理按钮灰色</button>
-    <button class="example-chip" data-message="你们有什么理财产品？">📈 你们有什么理财产品？</button>
-  </div>
-
-  <!-- ─── 状态栏 ─── -->
-  <div id="status-bar">就绪，请输入问题开始对话</div>
-
-  <!-- ─── 输入区域 ─── -->
-  <div id="input-area">
-    <div class="input-row">
-      <input
-        type="text"
-        id="message-input"
-        placeholder="请输入您的问题，按 Enter 发送..."
-        autocomplete="off"
-        aria-label="消息输入框"
-      >
-      <button id="send-btn" aria-label="发送">发送</button>
-      <button id="clear-btn" aria-label="清空对话">清空</button>
+    <!-- ─── 输入区域 ─── -->
+    <div id="input-area">
+      <div class="input-row">
+        <input
+          type="text"
+          id="message-input"
+          placeholder="请输入您的问题，按 Enter 发送..."
+          autocomplete="off"
+          aria-label="消息输入框"
+        >
+        <button id="send-btn" aria-label="发送">发送</button>
+        <button id="clear-btn" aria-label="清空对话">清空</button>
+      </div>
     </div>
+
   </div>
 
   <!-- ─── 外部依赖: marked.js (Markdown 渲染) ─── -->

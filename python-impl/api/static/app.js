@@ -4,10 +4,11 @@
  * 依赖: marked.js (通过 CDN 加载, 用于 Markdown 渲染)
  * 无其他外部依赖, 纯原生 JavaScript
  *
- * 多租户支持:
+ * 多租户 + 会话持久化:
  * - 登录后从 localStorage 获取 JWT token
  * - 所有请求带 Authorization header
- * - 401 时自动跳转登录页
+ * - logout() 只清除 auth keys，保留 cs_session_id
+ * - 登回后自动加载上次会话历史
  */
 
 /* ============================================================
@@ -38,6 +39,9 @@ const exampleChips = $$('.example-chip')
 const exampleChipsContainer = $('.example-chips')
 const userBadge = $('#user-badge')
 const logoutBtn = $('#logout-btn')
+const sessionsList = $('#sessions-list')
+const newChatBtn = $('#new-chat-btn')
+const sidebarToggle = $('#sidebar-toggle')
 
 /* ============================================================
    工具函数
@@ -73,20 +77,27 @@ function scrollToBottom() {
   chatContainer.scrollTop = chatContainer.scrollHeight
 }
 
-/** 处理 401 未授权 */
-function handleUnauthorized() {
-  logout()
-}
-
-/** 登出 */
+/** 登出 — 只清认证，保留 session_id */
 function logout() {
-  // 清除所有认证信息
-  const keys = ['cs_token', 'cs_enterprise_id', 'cs_user_id', 'cs_username', 'cs_display_name', 'cs_role', 'cs_session_id']
+  const keepSessionId = state.sessionId
+  const keys = ['cs_token', 'cs_enterprise_id', 'cs_user_id', 'cs_username', 'cs_display_name', 'cs_role']
   for (const key of keys) {
     localStorage.removeItem(key)
   }
+  // 保留 session_id，以便登回后继续
+  if (keepSessionId) {
+    localStorage.setItem('cs_session_id', keepSessionId)
+  }
   state.token = ''
   window.location.href = '/login'
+}
+
+/** 新建会话 */
+function newChat() {
+  state.sessionId = uuidv4()
+  localStorage.setItem('cs_session_id', state.sessionId)
+  showWelcome()
+  loadSessions()
 }
 
 /* ============================================================
@@ -96,13 +107,14 @@ function logout() {
 /** 设置状态栏 */
 function setStatus(intent, compliance) {
   if (intent === undefined) {
-    // 纯文本模式（错误/就绪状态）
     statusBar.textContent = compliance || '就绪，请输入问题开始对话'
     return
   }
   const pass = compliance === true
+  const label = intent === 'greeting' ? '问候' :
+                intent === 'clarify' ? '追问' : intent
   statusBar.innerHTML =
-    `<span class="intent-label">意图：${escapeHtml(intent)}</span>` +
+    `<span class="intent-label">意图：${escapeHtml(label)}</span>` +
     `&nbsp;&nbsp;|&nbsp;&nbsp;` +
     `<span class="dot ${pass ? 'pass' : 'fail'}"></span>` +
     `合规：${pass ? '✅ 通过' : '❌ 未通过'}`
@@ -115,25 +127,22 @@ function addMessage(role, content, isHistory = false) {
   div.className = `message ${isUser ? 'user' : 'bot'}`
   if (isHistory) div.classList.add('no-animation')
 
-  // 头像
   const avatar = document.createElement('div')
   avatar.className = 'avatar'
   avatar.textContent = isUser ? '🙋' : '🤖'
 
-  // 气泡
   const bubble = document.createElement('div')
   bubble.className = 'bubble'
   if (isUser) {
-    bubble.textContent = content // 用户文本纯文本
+    bubble.textContent = content
   } else {
-    bubble.innerHTML = marked.parse(content, { breaks: true }) // 助手消息渲染 Markdown
+    bubble.innerHTML = marked.parse(content, { breaks: true })
   }
 
   div.appendChild(avatar)
   div.appendChild(bubble)
   chatContainer.appendChild(div)
 
-  // 隐藏示例 chips
   if (!isHistory) {
     exampleChipsContainer?.classList.add('hide')
   }
@@ -142,23 +151,19 @@ function addMessage(role, content, isHistory = false) {
   return div
 }
 
-/** 打字指示器 */
 function addTypingIndicator() {
   const div = document.createElement('div')
   div.className = 'typing-indicator'
   div.id = 'typing-indicator'
-
   const avatar = document.createElement('div')
   avatar.className = 'avatar'
   avatar.textContent = '🤖'
-
   const dots = document.createElement('div')
   dots.className = 'dots'
   for (let i = 0; i < 3; i++) {
     const span = document.createElement('span')
     dots.appendChild(span)
   }
-
   div.appendChild(avatar)
   div.appendChild(dots)
   chatContainer.appendChild(div)
@@ -170,82 +175,86 @@ function removeTypingIndicator() {
   if (el) el.remove()
 }
 
-/** 显示欢迎消息和示例 chips */
 function showWelcome() {
-  // 清空容器
   chatContainer.innerHTML = ''
-
-  // 欢迎消息
   const welcome = document.createElement('div')
   welcome.className = 'message welcome'
   const bubble = document.createElement('div')
   bubble.className = 'bubble'
-  bubble.innerHTML =
-    '👋 您好！我是智能客服助手。<br>请描述您的问题，我将为您解答。'
+  bubble.innerHTML = '👋 您好！我是智能客服助手。<br>请描述您的问题，我将为您解答。'
   welcome.appendChild(bubble)
   chatContainer.appendChild(welcome)
-
-  // 显示示例 chips
   exampleChipsContainer?.classList.remove('hide')
   setStatus()
+}
+
+/* ============================================================
+   会话列表
+   ============================================================ */
+
+async function loadSessions() {
+  if (!state.token) return
+  try {
+    const resp = await fetch('/api/sessions', { headers: authHeaders() })
+    if (resp.status === 401) { logout(); return }
+    if (!resp.ok) return
+    const data = await resp.json()
+    const sessions = data.sessions || []
+
+    if (!sessionsList) return
+    sessionsList.innerHTML = ''
+
+    // 当前选中的 session
+    const activeId = state.sessionId
+
+    for (const s of sessions) {
+      const item = document.createElement('div')
+      item.className = `session-item${s.session_id === activeId ? ' active' : ''}`
+      item.dataset.sessionId = s.session_id
+      item.innerHTML = `
+        <span class="session-preview">${escapeHtml(s.first_message || '新会话')}</span>
+        <span class="session-meta">${s.msg_count} 条 · ${s.updated_at.slice(0, 10)}</span>
+      `
+      item.addEventListener('click', () => switchSession(s.session_id))
+      sessionsList.appendChild(item)
+    }
+  } catch {
+    // 静默
+  }
+}
+
+async function switchSession(sessionId) {
+  state.sessionId = sessionId
+  localStorage.setItem('cs_session_id', sessionId)
+  showWelcome()
+  await loadHistory(sessionId)
+  loadSessions()
 }
 
 /* ============================================================
    对话历史
    ============================================================ */
 
-/** 从后端恢复历史 */
 async function loadHistory(sessionId) {
   try {
     const resp = await fetch(`/api/history/${encodeURIComponent(sessionId)}`, {
       headers: authHeaders(),
     })
-    if (resp.status === 401) {
-      handleUnauthorized()
-      return
-    }
-    if (!resp.ok) {
-      // 404 或其它错误 → 静默重置
-      clearLocalSession()
-      return
-    }
+    if (resp.status === 401) { logout(); return }
+    if (!resp.ok) { return }
     const data = await resp.json()
     const messages = data.messages || []
-    if (messages.length === 0) {
-      clearLocalSession()
-      return
-    }
+    if (messages.length === 0) return
 
-    // 逐个渲染历史消息（无动画）
+    chatContainer.innerHTML = ''
+    exampleChipsContainer?.classList.add('hide')
     for (const msg of messages) {
       addMessage(msg.role, msg.content, true)
     }
-
-    // 已渲染历史则隐藏示例
-    exampleChipsContainer?.classList.add('hide')
     setStatus()
   } catch {
-    // 网络错误 → 静默重置
-    clearLocalSession()
+    // 静默
   }
-}
-
-function clearLocalSession() {
-  state.sessionId = ''
-  localStorage.removeItem('cs_session_id')
-  showWelcome()
-}
-
-/* ============================================================
-   获取/创建 Session ID
-   ============================================================ */
-
-function getOrCreateSessionId() {
-  if (!state.sessionId) {
-    state.sessionId = uuidv4()
-    localStorage.setItem('cs_session_id', state.sessionId)
-  }
-  return state.sessionId
 }
 
 /* ============================================================
@@ -256,87 +265,71 @@ async function sendMessage() {
   const text = messageInput.value.trim()
   if (!text || state.isLoading) return
 
-  // 锁定 UI
   state.isLoading = true
   sendBtn.disabled = true
   messageInput.disabled = true
   messageInput.value = ''
 
-  // 获取 session
-  const sessionId = getOrCreateSessionId()
+  const sessionId = state.sessionId || uuidv4()
+  if (!state.sessionId) {
+    state.sessionId = sessionId
+    localStorage.setItem('cs_session_id', sessionId)
+  }
 
-  // 渲染用户消息
   addMessage('user', text)
-
-  // 打字指示器
   addTypingIndicator()
-
-  // 空状态栏
   statusBar.textContent = '⏳ 思考中，请稍候...'
 
   try {
     const controller = new AbortController()
-    const timeoutId = setTimeout(() => controller.abort(), 120000) // 120 秒超时
+    const timeoutId = setTimeout(() => controller.abort(), 120000)
 
     const resp = await fetch('/api/chat', {
       method: 'POST',
       headers: authHeaders(),
-      body: JSON.stringify({
-        message: text,
-        session_id: sessionId,
-      }),
+      body: JSON.stringify({ message: text, session_id: sessionId }),
       signal: controller.signal,
     })
     clearTimeout(timeoutId)
 
     removeTypingIndicator()
 
-    if (resp.status === 401) {
-      handleUnauthorized()
-      return
-    }
+    if (resp.status === 401) { logout(); return }
 
     if (!resp.ok) {
       const errText = await resp.text().catch(() => '')
-      addMessage(
-        'assistant',
-        `⚠️ **请求失败**：服务器返回 ${resp.status}${errText ? ` — ${errText}` : ''}`
-      )
+      addMessage('assistant', `⚠️ **请求失败**：服务器返回 ${resp.status}${errText ? ` — ${errText}` : ''}`)
       setStatus(undefined, '⚠️ 请求异常')
       return
     }
 
     const data = await resp.json()
 
-    // 如果后端返回了新的 session_id（首次对话时），更新
     if (data.session_id && data.session_id !== state.sessionId) {
       state.sessionId = data.session_id
       localStorage.setItem('cs_session_id', data.session_id)
     }
 
-    // 渲染助手回复
     addMessage('assistant', data.response || '抱歉，没有获取到回复')
 
-    // 更新状态栏
-    setStatus(data.intent || 'unknown', data.compliance_passed !== false)
+    const intentLabel = data.intent || 'unknown'
+    setStatus(intentLabel, data.compliance_passed !== false)
+
+    // 刷新会话列表
+    loadSessions()
   } catch (err) {
     removeTypingIndicator()
-
     if (err.name === 'AbortError') {
       addMessage('assistant', '⏰ **请求超时**：后端处理时间过长，请稍后重试。')
       setStatus(undefined, '⏰ 请求超时')
     } else if (err instanceof TypeError && err.message.includes('fetch')) {
-      addMessage(
-        'assistant',
-        '⚠️ **连接失败**：无法连接到后端服务，请确认后端已启动。'
-      )
+      addMessage('assistant', '⚠️ **连接失败**：无法连接到后端服务。')
       setStatus(undefined, '⚠️ 连接异常')
     } else {
       addMessage('assistant', `⚠️ **请求出错**: ${escapeHtml(err.message)}`)
       setStatus(undefined, '⚠️ 异常')
     }
   } finally {
-    // 解锁 UI
     state.isLoading = false
     sendBtn.disabled = false
     messageInput.disabled = false
@@ -345,71 +338,49 @@ async function sendMessage() {
 }
 
 /* ============================================================
-   清空对话
-   ============================================================ */
-
-function clearChat() {
-  // 生成新 session
-  state.sessionId = uuidv4()
-  localStorage.setItem('cs_session_id', state.sessionId)
-
-  // 重置 UI
-  showWelcome()
-
-  // 确保输入可用
-  sendBtn.disabled = false
-  messageInput.disabled = false
-  messageInput.value = ''
-  messageInput.focus()
-}
-
-/* ============================================================
    初始化
    ============================================================ */
 
 function init() {
-  // 认证检查：无 token 则跳转登录
   if (!state.token) {
     window.location.href = '/login'
     return
   }
 
-  // 更新用户 badge
+  // 用户 badge
   if (userBadge) {
     const entName = state.enterpriseId
     const display = state.displayName || state.userId
     userBadge.textContent = `${entName} | ${display}`
   }
 
-  // 显示退出按钮
-  if (logoutBtn) {
-    logoutBtn.style.display = ''
-  }
+  if (logoutBtn) logoutBtn.style.display = ''
 
-  // 页面加载时尝试恢复历史
+  // 加载会话列表
+  loadSessions()
+
+  // 恢复历史会话
   if (state.sessionId) {
     loadHistory(state.sessionId)
-  }
-
-  if (!state.sessionId) {
+  } else {
     showWelcome()
   }
 
   // ── 事件绑定 ──
-
   sendBtn.addEventListener('click', sendMessage)
-
   messageInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
       sendMessage()
     }
   })
-
-  clearBtn.addEventListener('click', clearChat)
-
-  if (logoutBtn) {
-    logoutBtn.addEventListener('click', logout)
+  clearBtn.addEventListener('click', () => { showWelcome() })
+  if (logoutBtn) logoutBtn.addEventListener('click', logout)
+  if (newChatBtn) newChatBtn.addEventListener('click', newChat)
+  if (sidebarToggle) {
+    sidebarToggle.addEventListener('click', () => {
+      document.body.classList.toggle('sidebar-open')
+    })
   }
 
   // 示例问题点击
@@ -420,11 +391,9 @@ function init() {
     })
   }
 
-  // 聚焦输入框
   messageInput.focus()
 }
 
-// DOM 就绪后初始化
 if (document.readyState === 'loading') {
   document.addEventListener('DOMContentLoaded', init)
 } else {

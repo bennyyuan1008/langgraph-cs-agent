@@ -6,6 +6,12 @@ Supervisor编排Agent — 中央协调者
 多租户支持：
 - AgentState 新增 enterprise_id / user_id
 - working_memory 调用时传递完整的企业+用户+会话三层 key
+- SqliteSaver 持久化 checkpoint，服务重启不丢对话上下文
+
+Gatekeeper 机制：
+- 入口节点 intent_router 先判断问题质量
+- 模糊/问候 → 直接返回，不走后续 Agent
+- 清晰 → supervisor_route（直接从 state 读 intent，不再调 LLM）
 """
 
 from __future__ import annotations
@@ -18,7 +24,6 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, System
 from langchain_openai import ChatOpenAI
 from langgraph.graph import END, StateGraph
 from langgraph.graph.message import add_messages
-from langgraph.checkpoint.memory import MemorySaver
 
 from agents.intent_router import IntentRouterAgent
 from agents.knowledge_rag import KnowledgeRAGAgent
@@ -39,6 +44,7 @@ class AgentState(TypedDict):
     user_id: str
     session_id: str
     intent: str
+    gate_decision: str          # greeting / clarify / pass_through
     sub_results: dict[str, Any]
     compliance_passed: bool
     final_response: str
@@ -50,17 +56,10 @@ class AgentState(TypedDict):
 
 SUPERVISOR_SYSTEM_PROMPT = """你是一个智能客服系统的Supervisor（主管编排Agent）。
 你的职责是：
-1. 分析用户意图，决定分发给哪个子Agent处理
-2. 汇总子Agent的处理结果，生成最终回复
-3. 确保所有回复都经过合规审查
+1. 汇总子Agent的处理结果，生成最终回复
+2. 确保所有回复都经过合规审查
 
-可用的子Agent：
-- intent_router: 意图识别和分类
-- knowledge_rag: 知识库检索和回答
-- ticket_handler: 工单创建和查询
-- compliance_checker: 合规审查和敏感词检测
-
-根据用户消息，决定下一步路由到哪个Agent。
+注意：意图分类和路由已由前置 Gatekeeper 节点完成，你只需要基于 sub_results 合成回复。
 """
 
 
@@ -71,34 +70,29 @@ class SupervisorNode:
         self.llm = llm
         self.working_memory = working_memory
 
-    @trace_agent_call("supervisor")
+    @trace_agent_call("supervisor_route")
     async def route_decision(self, state: AgentState) -> AgentState:
-        """分析用户意图，决定路由"""
-        messages = state["messages"]
+        """
+        路由决策节点。
+
+        从 state 中读取 gatekeeper 已经分析好的 intent，
+        不再自己做分类（省一个 LLM 调用）。
+        """
         enterprise_id = state.get("enterprise_id", "")
         user_id = state.get("user_id", "anonymous")
         session_id = state.get("session_id", "default")
 
         context = self.working_memory.get_context(enterprise_id, user_id, session_id)
 
-        routing_prompt = [
-            SystemMessage(content=SUPERVISOR_SYSTEM_PROMPT),
-            SystemMessage(content=f"当前工作记忆上下文: {context}"),
-            *messages,
-            HumanMessage(content=(
-                "请分析用户的最新消息，返回应该路由到的Agent名称。"
-                "只返回以下之一: knowledge_rag, ticket_handler, compliance_checker"
-            )),
-        ]
-
-        response = await self.llm.ainvoke(routing_prompt)
-        intent = response.content.strip().lower()
-
+        intent = state.get("intent", "knowledge_rag")
         valid_intents = {"knowledge_rag", "ticket_handler", "compliance_checker"}
         if intent not in valid_intents:
             intent = "knowledge_rag"
 
-        self.working_memory.update(enterprise_id, user_id, session_id, {"last_intent": intent})
+        self.working_memory.update(
+            enterprise_id, user_id, session_id,
+            {"last_intent": intent, "context_summary": str(context)}
+        )
 
         return {
             **state,
@@ -108,9 +102,21 @@ class SupervisorNode:
 
     @trace_agent_call("supervisor_synthesize")
     async def synthesize_response(self, state: AgentState) -> AgentState:
-        """汇总子Agent结果，生成最终回复"""
+        """
+        汇总子Agent结果，生成最终回复。
+
+        如果 gatekeeper 已经设置了 final_response（greeting/clarify）则直接透传。
+        """
         sub_results = state.get("sub_results", {})
         compliance_passed = state.get("compliance_passed", True)
+
+        # gatekeeper 已生成回复 → 直接透传
+        existing = state.get("final_response", "")
+        if existing:
+            return {
+                **state,
+                "messages": [AIMessage(content=existing)],
+            }
 
         if not compliance_passed:
             final_response = (
@@ -133,8 +139,21 @@ class SupervisorNode:
 
 # ─── 路由函数 ───
 
+def gatekeeper_router(state: AgentState) -> str:
+    """
+    Gatekeeper 条件路由。
+
+    greeting / clarify → 直接返回（END）
+    pass_through → 继续走 supervisor_route
+    """
+    gate_decision = state.get("gate_decision", "pass_through")
+    if gate_decision in ("greeting", "clarify"):
+        return "terminate"
+    return "pass_through"
+
+
 def route_to_agent(state: AgentState) -> str:
-    """根据意图路由到对应Agent节点"""
+    """根据 intent 路由到对应 Agent 节点"""
     intent = state.get("intent", "knowledge_rag")
     route_map = {
         "knowledge_rag": "knowledge_rag",
@@ -149,27 +168,29 @@ def should_check_compliance(state: AgentState) -> str:
     return "compliance_check"
 
 
-# ─── 构建Graph ───
+# ─── 构建 Graph ───
 
 def create_supervisor_graph(
     llm: ChatOpenAI | None = None,
     working_memory: WorkingMemory | None = None,
     short_term_memory: ShortTermMemory | None = None,
     long_term_memory: LongTermMemory | None = None,
-    enable_checkpointing: bool = True,
+    checkpointer=None,
 ) -> StateGraph:
     """
-    构建Supervisor编排的多Agent StateGraph。
+    构建带 Gatekeeper 的 Supervisor 多 Agent StateGraph。
 
-    这是整个系统的核心入口，将4个子Agent通过有向图连接起来，
-    由Supervisor节点负责路由决策和结果汇总。
+    入口: intent_router (Gatekeeper)
+      ├─ greeting/clarify → END (直接返回)
+      └─ pass_through → supervisor_route → [knowledge_rag|ticket_handler|compliance_check]
+                          → compliance_check → synthesize → END
 
     Args:
         llm: 语言模型实例
         working_memory: 工作记忆
         short_term_memory: 短期记忆
         long_term_memory: 长期记忆
-        enable_checkpointing: 是否启用检查点（支持断点恢复）
+        checkpointer: LangGraph checkpointer 实例，None 表示不启用
     """
     if llm is None:
         llm = ChatOpenAI(model=os.getenv("MODEL_NAME", "deepseek-v4-flash"), temperature=0)
@@ -178,6 +199,7 @@ def create_supervisor_graph(
 
     supervisor = SupervisorNode(llm, working_memory)
 
+    # 子 Agent
     intent_router = IntentRouterAgent(llm)
     knowledge_agent = KnowledgeRAGAgent(llm, long_term_memory)
     ticket_agent = TicketHandlerAgent(llm)
@@ -185,14 +207,25 @@ def create_supervisor_graph(
 
     graph = StateGraph(AgentState)
 
+    # ── 注册节点 ──
+    graph.add_node("intent_router", intent_router.process)
     graph.add_node("supervisor_route", supervisor.route_decision)
     graph.add_node("knowledge_rag", knowledge_agent.process)
     graph.add_node("ticket_handler", ticket_agent.process)
     graph.add_node("compliance_check", compliance_agent.process)
     graph.add_node("synthesize", supervisor.synthesize_response)
 
-    graph.set_entry_point("supervisor_route")
+    # ── 入口: intent_router ──
+    graph.set_entry_point("intent_router")
 
+    # intent_router → terminate 或 pass_through
+    graph.add_conditional_edges(
+        "intent_router",
+        gatekeeper_router,
+        {"terminate": END, "pass_through": "supervisor_route"},
+    )
+
+    # supervisor_route → 子 Agent
     graph.add_conditional_edges(
         "supervisor_route",
         route_to_agent,
@@ -203,12 +236,10 @@ def create_supervisor_graph(
         },
     )
 
+    # 子 Agent → compliance_check → synthesize → END
     graph.add_edge("knowledge_rag", "compliance_check")
     graph.add_edge("ticket_handler", "compliance_check")
     graph.add_edge("compliance_check", "synthesize")
     graph.add_edge("synthesize", END)
 
-    checkpointer = MemorySaver() if enable_checkpointing else None
-    compiled = graph.compile(checkpointer=checkpointer)
-
-    return compiled
+    return graph.compile(checkpointer=checkpointer)

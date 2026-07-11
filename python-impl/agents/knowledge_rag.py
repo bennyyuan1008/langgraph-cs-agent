@@ -123,11 +123,13 @@ class KnowledgeRAGAgent:
     @trace_agent_call("knowledge_rag_process")
     async def process(self, state: dict[str, Any]) -> dict[str, Any]:
         """
-        完整RAG流程（作为Graph节点）：
-        1. Query改写
-        2. 向量检索（按 enterprise_id 过滤）
-        3. 重排序
-        4. 生成回答
+        简化RAG流程（作为Graph节点）：
+        1. 向量检索（按 enterprise_id 过滤）          Chroma
+        2. 重排序                                      LLM
+        3. 生成回答                                    LLM
+
+        注：query 改写已去掉。Gatekeeper 已确保问题足够清晰，
+            无需再做 LLM 改写，直接用原文检索。
         """
         messages = state.get("messages", [])
         enterprise_id = state.get("enterprise_id", None)
@@ -136,13 +138,11 @@ class KnowledgeRAGAgent:
 
         original_query = messages[-1].content
 
-        rewritten_query = await self.rewrite_query(original_query)
-
         raw_docs = await self.retrieve_documents(
-            rewritten_query, top_k=5, enterprise_id=enterprise_id
+            original_query, top_k=5, enterprise_id=enterprise_id
         )
 
-        reranked_docs = await self.rerank_documents(rewritten_query, raw_docs, top_k=3)
+        reranked_docs = await self.rerank_documents(original_query, raw_docs, top_k=3)
 
         answer = await self.generate_answer(original_query, reranked_docs)
 
