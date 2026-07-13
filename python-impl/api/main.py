@@ -268,7 +268,7 @@ async def chat(
         "retry_count": 0,
     }
 
-    config = {"configurable": {"thread_id": session_id}}
+    config = {"configurable": {"thread_id": f"{user_id}:{session_id}"}}
 
     try:
         result = await graph.ainvoke(initial_state, config=config)
@@ -308,7 +308,7 @@ async def get_history(
         raise HTTPException(status_code=503, detail="系统初始化中")
 
     try:
-        config = {"configurable": {"thread_id": session_id}}
+        config = {"configurable": {"thread_id": f"{user_id}:{session_id}"}}
         state = await graph.aget_state(config)
 
         if state.values:
