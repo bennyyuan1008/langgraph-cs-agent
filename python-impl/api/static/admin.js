@@ -45,6 +45,7 @@ document.querySelectorAll('.nav-item').forEach(function (a) {
     if (tab === 'tickets') loadTickets()
     if (tab === 'users') loadUsers()
     if (tab === 'enterprises') loadEnterprises()
+    if (tab === 'knowledge') loadKnowledge()
   })
 })
 
@@ -246,6 +247,19 @@ window._deleteEnterprise = async function (eid) {
   if (!confirm('确认删除企业 ' + eid + '？将同时删除该企业所有用户。')) return
   await fetch('/api/admin/enterprises/' + eid, { method:'DELETE', headers:authHeaders() })
   showMsg('已删除'); loadEnterprises()
+}
+
+// ── 知识库 ──
+async function loadKnowledge() {
+  try {
+    var resp = await fetch('/api/admin/knowledge', { headers: authHeaders() })
+    var d = await resp.json()
+    var rows = ''
+    ;(d.knowledge||[]).forEach(function (k) {
+      rows += '<tr><td>' + k.enterprise_id + '</td><td>' + k.name + '</td><td>' + k.document_count + '</td></tr>'
+    })
+    var tb = $('#knowledge-table tbody'); if (tb) tb.innerHTML = rows
+  } catch (err) { console.error('knowledge', err) }
 }
 
 // ── 工具 ──
