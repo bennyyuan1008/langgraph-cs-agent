@@ -274,6 +274,12 @@ function showEditEnterprise(eid, name) {
   `
 }
 
+async function deleteEnterprise(eid) {
+  if (!confirm('确认删除企业 ' + eid + '？将同时删除该企业所有用户。')) return
+  await fetch('/api/admin/enterprises/' + eid, { method: 'DELETE', headers: authHeaders() })
+  showMsg('已删除'); loadEnterprises()
+}
+
 async function updateEnterprise(eid) {
   const resp = await fetch('/api/admin/enterprises/' + eid, {
     method: 'PUT', headers: authHeaders(),
