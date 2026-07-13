@@ -617,6 +617,26 @@ header p {
   background: var(--border-light);
 }
 
+/* 转人工按钮 */
+.escalate-btn {
+  flex-shrink: 0;
+  padding: 10px 14px;
+  font-size: 13px;
+  font-family: var(--font);
+  color: #ef4444;
+  background: transparent;
+  border: 1px solid #fca5a5;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: all var(--transition);
+  white-space: nowrap;
+}
+
+.escalate-btn:hover {
+  background: #fef2f2;
+  border-color: #ef4444;
+}
+
 /* ── 动画 ── */
 @keyframes fadeIn {
   from {

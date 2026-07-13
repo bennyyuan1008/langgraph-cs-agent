@@ -226,6 +226,77 @@ class TicketStore:
             conn.close()
 
 
+    def list_all(self, enterprise_id: str | None = None,
+                 status: str | None = None, priority: str | None = None,
+                 limit: int = 100, offset: int = 0) -> list[dict]:
+        """管理员工单列表，支持按企业/状态/优先级筛选"""
+        where = []
+        params = []
+        if enterprise_id:
+            where.append("enterprise_id = ?")
+            params.append(enterprise_id)
+        if status:
+            where.append("status = ?")
+            params.append(status)
+        if priority:
+            where.append("priority = ?")
+            params.append(priority)
+        where_clause = ("WHERE " + " AND ".join(where)) if where else ""
+        conn = self._get_conn()
+        try:
+            rows = conn.execute(
+                f"SELECT * FROM tickets {where_clause} ORDER BY created_at DESC LIMIT ? OFFSET ?",
+                params + [limit, offset],
+            ).fetchall()
+            return [self._row_to_dict(r) for r in rows]
+        finally:
+            conn.close()
+
+    def update_ticket(self, ticket_id: str, **fields) -> dict | None:
+        """管理员修改工单字段（type, priority, status, summary, details, assignee）"""
+        allowed = {"type", "priority", "status", "summary", "details"}
+        updates = {k: v for k, v in fields.items() if k in allowed and v is not None}
+        if not updates:
+            return self.query(ticket_id)
+        updates["updated_at"] = datetime.now().isoformat()
+        set_clause = ", ".join(f"{k} = ?" for k in updates)
+        values = list(updates.values()) + [ticket_id]
+        conn = self._get_conn()
+        try:
+            conn.execute(f"UPDATE tickets SET {set_clause} WHERE ticket_id = ?", values)
+            conn.commit()
+            return self.query(ticket_id)
+        finally:
+            conn.close()
+
+    def count_by_status(self, enterprise_id: str | None = None) -> dict[str, int]:
+        """按状态统计工单数"""
+        if enterprise_id:
+            rows = self._get_conn().execute(
+                "SELECT status, COUNT(*) as cnt FROM tickets WHERE enterprise_id = ? GROUP BY status",
+                (enterprise_id,),
+            ).fetchall()
+        else:
+            rows = self._get_conn().execute(
+                "SELECT status, COUNT(*) as cnt FROM tickets GROUP BY status"
+            ).fetchall()
+        return {r["status"]: r["cnt"] for r in rows}
+
+    def count_today(self, enterprise_id: str | None = None) -> int:
+        """今日新增工单数"""
+        today = datetime.now().strftime("%Y-%m-%d")
+        if enterprise_id:
+            row = self._get_conn().execute(
+                "SELECT COUNT(*) FROM tickets WHERE enterprise_id = ? AND created_at >= ?",
+                (enterprise_id, today),
+            ).fetchone()
+        else:
+            row = self._get_conn().execute(
+                "SELECT COUNT(*) FROM tickets WHERE created_at >= ?", (today,)
+            ).fetchone()
+        return row[0] if row else 0
+
+
 class TicketHandlerAgent:
     """工单处理Agent"""
 

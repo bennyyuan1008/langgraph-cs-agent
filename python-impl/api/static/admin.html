@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>管理后台 · 智能客服系统</title>
+  <link rel="stylesheet" href="/static/styles.css">
+  <link rel="stylesheet" href="/static/admin.css">
+</head>
+<body class="admin-page">
+
+  <aside class="admin-sidebar">
+    <div class="admin-logo">🛠 管理后台</div>
+    <nav class="admin-nav">
+      <a class="nav-item active" data-tab="dashboard" href="#">📊 仪表盘</a>
+      <a class="nav-item" data-tab="tickets" href="#">🎫 工单处理</a>
+      <a class="nav-item" data-tab="users" href="#">👥 用户管理</a>
+      <a class="nav-item" data-tab="enterprises" href="#">🏢 企业管理</a>
+    </nav>
+    <div class="admin-footer">
+      <span id="admin-name"></span>
+      <button onclick="logout()" class="logout-btn-sm">退出</button>
+    </div>
+  </aside>
+
+  <main class="admin-main">
+    <div id="msg" class="admin-msg" style="display:none"></div>
+
+    <!-- 仪表盘 -->
+    <section id="tab-dashboard" class="tab-content active">
+      <h2>📊 仪表盘</h2>
+      <div class="stat-grid" id="stats"></div>
+      <h3>工单状态分布</h3>
+      <div id="ticket-chart"></div>
+      <h3>企业概览</h3>
+      <table id="ent-summary"><thead><tr><th>企业 ID</th><th>名称</th></tr></thead><tbody></tbody></table>
+    </section>
+
+    <!-- 工单处理 -->
+    <section id="tab-tickets" class="tab-content">
+      <h2>🎫 工单处理</h2>
+      <div class="filter-bar">
+        <select id="filter-enterprise"><option value="">全部企业</option></select>
+        <select id="filter-status">
+          <option value="">全部状态</option>
+          <option value="created">已创建</option><option value="processing">处理中</option>
+          <option value="pending_review">待审核</option>
+          <option value="resolved">已解决</option><option value="closed">已关闭</option>
+          <option value="escalated">已升级</option>
+        </select>
+        <button onclick="loadTickets()">🔍 筛选</button>
+      </div>
+      <table class="data-table" id="tickets-table">
+        <thead><tr><th>工单号</th><th>企业</th><th>类型</th><th>优先级</th><th>状态</th><th>摘要</th><th>操作</th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <div id="ticket-detail" class="detail-panel" style="display:none"></div>
+    </section>
+
+    <!-- 用户管理 -->
+    <section id="tab-users" class="tab-content">
+      <h2>👥 用户管理</h2>
+      <div class="filter-bar">
+        <select id="user-filter-ent"><option value="">全部企业</option></select>
+        <button onclick="loadUsers()">🔍 筛选</button>
+        <button onclick="showAddUser()" style="margin-left:auto">＋ 新增用户</button>
+      </div>
+      <table class="data-table" id="users-table">
+        <thead><tr><th>用户 ID</th><th>企业</th><th>用户名</th><th>显示名</th><th>角色</th><th>操作</th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <div id="user-form" class="detail-panel" style="display:none"></div>
+    </section>
+
+    <!-- 企业管理 -->
+    <section id="tab-enterprises" class="tab-content">
+      <h2>🏢 企业管理</h2>
+      <button onclick="showAddEnterprise()" style="margin-bottom:12px">＋ 新增企业</button>
+      <table class="data-table" id="enterprises-table">
+        <thead><tr><th>企业 ID</th><th>名称</th><th>创建时间</th><th>操作</th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <div id="ent-form" class="detail-panel" style="display:none"></div>
+    </section>
+  </main>
+
+  <script src="/static/admin.js"></script>
+</body>
+</html>

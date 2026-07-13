@@ -155,3 +155,47 @@ class UserStore:
             return [dict(r) for r in rows]
         finally:
             conn.close()
+
+    def list_all_users(self) -> list[dict[str, Any]]:
+        """列出所有用户（跨企业，管理员用，不含密码哈希）"""
+        conn = self._get_conn()
+        try:
+            rows = conn.execute(
+                """SELECT user_id, enterprise_id, username, display_name, role, created_at
+                   FROM users ORDER BY created_at DESC"""
+            ).fetchall()
+            return [dict(r) for r in rows]
+        finally:
+            conn.close()
+
+    def update_user(
+        self, user_id: str, **fields: Any
+    ) -> dict[str, Any] | None:
+        """更新用户字段（display_name, role, password, username）"""
+        allowed = {"display_name", "role", "username"}
+        updates = {k: v for k, v in fields.items() if k in allowed and v is not None}
+        if "password" in fields and fields["password"]:
+            updates["password_hash"] = _pwd_ctx.hash(fields["password"])
+        if not updates:
+            return self.get_by_id(user_id)
+        set_clause = ", ".join(f"{k} = ?" for k in updates)
+        values = list(updates.values()) + [user_id]
+        conn = self._get_conn()
+        try:
+            conn.execute(
+                f"UPDATE users SET {set_clause} WHERE user_id = ?", values
+            )
+            conn.commit()
+            return self.get_by_id(user_id)
+        finally:
+            conn.close()
+
+    def delete_user(self, user_id: str) -> bool:
+        """删除用户"""
+        conn = self._get_conn()
+        try:
+            cur = conn.execute("DELETE FROM users WHERE user_id = ?", (user_id,))
+            conn.commit()
+            return cur.rowcount > 0
+        finally:
+            conn.close()

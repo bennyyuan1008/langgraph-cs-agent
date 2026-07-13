@@ -32,7 +32,7 @@ from tracing.otel_config import init_tracer, metrics
 from auth.enterprise_store import EnterpriseStore
 from auth.user_store import UserStore
 from auth.jwt_handler import create_access_token
-from auth.dependencies import get_current_enterprise, optional_current_enterprise
+from auth.dependencies import get_current_enterprise, optional_current_enterprise, require_admin
 
 import sqlite3
 from datetime import datetime
@@ -372,6 +372,37 @@ async def call_tool(
     }
 
 
+# ── 转人工 ──────────────────────────────────────────────
+
+class EscalateRequest(BaseModel):
+    session_id: str = ""
+    reason: str = ""
+
+
+@app.post("/api/chat/escalate")
+async def escalate_to_human(
+    request: EscalateRequest,
+    enterprise: dict = Depends(get_current_enterprise),
+):
+    """用户转人工 — 创建 escalated 工单"""
+    from agents.ticket_handler import TicketStore
+    ts = TicketStore(db_path=str(_DB_PATH))
+    ticket = ts.create(
+        ticket_type="complaint",
+        priority="urgent",
+        summary=request.reason or "用户请求转人工",
+        details=f"用户 {enterprise['username']} ({enterprise['user_id']}) 请求转人工客服",
+        user_id=enterprise["user_id"],
+        enterprise_id=enterprise["enterprise_id"],
+    )
+    ts.update_status(ticket["ticket_id"], "escalated")
+    return {
+        "ticket_id": ticket["ticket_id"],
+        "status": "escalated",
+        "message": "已为您转接人工客服，工单号: " + ticket["ticket_id"],
+    }
+
+
 @app.get("/api/metrics")
 async def get_metrics():
     """获取系统指标"""
@@ -379,6 +410,193 @@ async def get_metrics():
         "agent_metrics": metrics.get_summary(),
         "tool_call_log": mcp_server.get_call_log(last_n=20),
     }
+
+
+# ── 管理后台 API ─────────────────────────────────────────
+
+@app.get("/api/admin/dashboard")
+async def admin_dashboard(
+    admin: dict = Depends(require_admin),
+):
+    """管理员仪表盘"""
+    from agents.ticket_handler import TicketStore
+    ts = TicketStore(db_path=str(_DB_PATH))
+    enterprises = enterprise_store.list_all()
+    ent_count = len(enterprises)
+    user_count = len(user_store.list_all_users())
+    ticket_counts = ts.count_by_status()
+    ticket_total = sum(ticket_counts.values())
+    today_count = ts.count_today()
+    pending = ticket_counts.get("created", 0) + ticket_counts.get("processing", 0)
+    escalated = ticket_counts.get("escalated", 0)
+
+    return {
+        "enterprise_count": ent_count,
+        "user_count": user_count,
+        "ticket_total": ticket_total,
+        "ticket_today": today_count,
+        "pending_tickets": pending,
+        "escalated_tickets": escalated,
+        "ticket_by_status": ticket_counts,
+        "enterprises": [{"id": e["enterprise_id"], "name": e["name"]} for e in enterprises],
+    }
+
+
+@app.get("/api/admin/enterprises")
+async def admin_list_enterprises(
+    admin: dict = Depends(require_admin),
+):
+    return {"enterprises": enterprise_store.list_all()}
+
+
+@app.post("/api/admin/enterprises")
+async def admin_create_enterprise(
+    data: dict,
+    admin: dict = Depends(require_admin),
+):
+    ent = enterprise_store.register(data["enterprise_id"], data["name"], data["password"])
+    return {"enterprise": ent}
+
+
+@app.delete("/api/admin/enterprises/{enterprise_id}")
+async def admin_delete_enterprise(
+    enterprise_id: str,
+    admin: dict = Depends(require_admin),
+):
+    ok = enterprise_store.delete_enterprise(enterprise_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="企业不存在")
+    return {"deleted": True}
+
+
+@app.get("/api/admin/users")
+async def admin_list_users(
+    enterprise_id: str = "",
+    admin: dict = Depends(require_admin),
+):
+    if enterprise_id:
+        users = user_store.list_by_enterprise(enterprise_id)
+    else:
+        users = user_store.list_all_users()
+    return {"users": users}
+
+
+@app.post("/api/admin/users")
+async def admin_create_user(
+    data: dict,
+    admin: dict = Depends(require_admin),
+):
+    try:
+        user = user_store.register_user(
+            enterprise_id=data["enterprise_id"],
+            username=data["username"],
+            password=data["password"],
+            display_name=data.get("display_name", data["username"]),
+            role=data.get("role", "member"),
+        )
+        return {"user": user}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.put("/api/admin/users/{user_id}")
+async def admin_update_user(
+    user_id: str,
+    data: dict,
+    admin: dict = Depends(require_admin),
+):
+    user = user_store.update_user(user_id, **data)
+    if user is None:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    return {"user": {"user_id": user["user_id"], "enterprise_id": user["enterprise_id"],
+                     "username": user["username"], "display_name": user["display_name"],
+                     "role": user["role"]}}
+
+
+@app.delete("/api/admin/users/{user_id}")
+async def admin_delete_user(
+    user_id: str,
+    admin: dict = Depends(require_admin),
+):
+    ok = user_store.delete_user(user_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    return {"deleted": True}
+
+
+@app.get("/api/admin/tickets")
+async def admin_list_tickets(
+    enterprise_id: str = "",
+    status: str = "",
+    priority: str = "",
+    admin: dict = Depends(require_admin),
+):
+    from agents.ticket_handler import TicketStore
+    ts = TicketStore(db_path=str(_DB_PATH))
+    tickets = ts.list_all(
+        enterprise_id=enterprise_id or None,
+        status=status or None,
+        priority=priority or None,
+    )
+    return {"tickets": tickets}
+
+
+@app.get("/api/admin/tickets/{ticket_id}")
+async def admin_get_ticket(
+    ticket_id: str,
+    admin: dict = Depends(require_admin),
+):
+    from agents.ticket_handler import TicketStore
+    ts = TicketStore(db_path=str(_DB_PATH))
+    ticket = ts.query(ticket_id)
+    if not ticket:
+        raise HTTPException(status_code=404, detail="工单不存在")
+    return {"ticket": ticket}
+
+
+@app.put("/api/admin/tickets/{ticket_id}")
+async def admin_update_ticket(
+    ticket_id: str,
+    data: dict,
+    admin: dict = Depends(require_admin),
+):
+    from agents.ticket_handler import TicketStore
+    ts = TicketStore(db_path=str(_DB_PATH))
+    ticket = ts.update_ticket(ticket_id, **data)
+    if not ticket:
+        raise HTTPException(status_code=404, detail="工单不存在")
+    return {"ticket": ticket}
+
+
+@app.patch("/api/admin/tickets/{ticket_id}/status")
+async def admin_update_ticket_status(
+    ticket_id: str,
+    data: dict,
+    admin: dict = Depends(require_admin),
+):
+    from agents.ticket_handler import TicketStore
+    ts = TicketStore(db_path=str(_DB_PATH))
+    ticket = ts.update_status(ticket_id, data.get("status", ""))
+    if not ticket:
+        raise HTTPException(status_code=404, detail="工单不存在")
+    return {"ticket": ticket}
+
+
+@app.get("/api/admin/knowledge")
+async def admin_knowledge_overview(
+    admin: dict = Depends(require_admin),
+):
+    """知识库概览 — 按企业"""
+    enterprises = enterprise_store.list_all()
+    result = []
+    for e in enterprises:
+        ent_id = e["enterprise_id"]
+        result.append({
+            "enterprise_id": ent_id,
+            "name": e["name"],
+            "document_count": long_term_memory.count(enterprise_id=ent_id),
+        })
+    return {"knowledge": result}
 
 
 @app.get("/health")
@@ -496,6 +714,10 @@ if STATIC_DIR.exists():
     @app.get("/")
     async def serve_frontend():
         return FileResponse(STATIC_DIR / "index.html")
+
+    @app.get("/admin")
+    async def serve_admin():
+        return FileResponse(STATIC_DIR / "admin.html")
 
     @app.get("/login")
     async def serve_login():

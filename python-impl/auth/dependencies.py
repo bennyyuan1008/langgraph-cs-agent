@@ -39,6 +39,21 @@ async def get_current_enterprise(
     return payload
 
 
+async def require_admin(
+    payload: dict = Depends(get_current_enterprise),
+) -> dict:
+    """
+    管理员权限依赖 — 需要 role == "admin"。
+    非 admin 用户返回 403。
+    """
+    if payload.get("role") != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="需要管理员权限",
+        )
+    return payload
+
+
 async def optional_current_enterprise(
     credentials: HTTPAuthorizationCredentials | None = Depends(_security),
 ) -> dict | None:

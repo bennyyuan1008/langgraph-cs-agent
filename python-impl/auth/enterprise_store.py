@@ -111,3 +111,14 @@ class EnterpriseStore:
             return [dict(r) for r in rows]
         finally:
             conn.close()
+
+    def delete_enterprise(self, enterprise_id: str) -> bool:
+        """删除企业（级联删除用户）"""
+        conn = self._get_conn()
+        try:
+            conn.execute("DELETE FROM users WHERE enterprise_id = ?", (enterprise_id,))
+            cur = conn.execute("DELETE FROM enterprises WHERE enterprise_id = ?", (enterprise_id,))
+            conn.commit()
+            return cur.rowcount > 0
+        finally:
+            conn.close()

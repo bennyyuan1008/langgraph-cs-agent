@@ -41,6 +41,7 @@ const userBadge = $('#user-badge')
 const logoutBtn = $('#logout-btn')
 const sessionsList = $('#sessions-list')
 const newChatBtn = $('#new-chat-btn')
+const escalateBtn = $('#escalate-btn')
 const sidebarToggle = $('#sidebar-toggle')
 
 /* ============================================================
@@ -338,6 +339,36 @@ async function sendMessage() {
 }
 
 /* ============================================================
+   转人工
+   ============================================================ */
+
+async function escalateToHuman() {
+  if (state.isLoading) return
+  if (!confirm('确认转接人工客服？')) return
+
+  state.isLoading = true
+  statusBar.textContent = '⏳ 转接中...'
+
+  try {
+    const resp = await fetch('/api/chat/escalate', {
+      method: 'POST',
+      headers: authHeaders(),
+      body: JSON.stringify({ session_id: state.sessionId, reason: '用户请求转人工客服' }),
+    })
+
+    if (resp.status === 401) { logout(); return }
+
+    const data = await resp.json()
+    addMessage('assistant', `🎧 ${data.message}`)
+    setStatus('escalated', true)
+  } catch {
+    addMessage('assistant', '⚠️ 转接失败，请重试')
+  } finally {
+    state.isLoading = false
+  }
+}
+
+/* ============================================================
    初始化
    ============================================================ */
 
@@ -377,6 +408,7 @@ function init() {
   clearBtn.addEventListener('click', () => { showWelcome() })
   if (logoutBtn) logoutBtn.addEventListener('click', logout)
   if (newChatBtn) newChatBtn.addEventListener('click', newChat)
+  if (escalateBtn) escalateBtn.addEventListener('click', escalateToHuman)
   if (sidebarToggle) {
     sidebarToggle.addEventListener('click', () => {
       document.body.classList.toggle('sidebar-open')

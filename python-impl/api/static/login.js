@@ -90,8 +90,8 @@ async function handleLogin(e) {
     localStorage.setItem('cs_display_name', data.display_name)
     localStorage.setItem('cs_role', data.role)
 
-    // 跳转到主页面
-    window.location.href = '/'
+    // 按角色跳转：admin → /admin，普通用户 → /
+    window.location.href = data.role === 'admin' ? '/admin' : '/'
   } catch (err) {
     showError('网络连接失败，请确认后端服务已启动')
   } finally {
