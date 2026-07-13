@@ -300,11 +300,36 @@ async def get_history(
     session_id: str,
     enterprise: dict = Depends(get_current_enterprise),
 ):
-    """获取对话历史"""
-    history = await short_term_memory.get_history(
-        enterprise["enterprise_id"], enterprise["user_id"], session_id
-    )
-    return {"session_id": session_id, "messages": history}
+    """
+    获取对话历史 — 从 SqliteSaver checkpoint 读取。
+    服务重启后历史不丢。
+    """
+    if graph is None:
+        raise HTTPException(status_code=503, detail="系统初始化中")
+
+    try:
+        config = {"configurable": {"thread_id": session_id}}
+        state = await graph.aget_state(config)
+
+        if state.values:
+            messages = state.values.get("messages", [])
+            # 转为前端需要的格式
+            history = []
+            for msg in messages:
+                role = "user" if msg.type == "human" else "assistant"
+                history.append({
+                    "role": role,
+                    "content": msg.content,
+                })
+            return {"session_id": session_id, "messages": history}
+        else:
+            return {"session_id": session_id, "messages": []}
+    except Exception:
+        # checkpoint 不存在时回退到 ShortTermMemory
+        history = await short_term_memory.get_history(
+            enterprise["enterprise_id"], enterprise["user_id"], session_id
+        )
+        return {"session_id": session_id, "messages": history}
 
 
 @app.get("/api/sessions")
