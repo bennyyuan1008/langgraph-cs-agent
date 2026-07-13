@@ -99,6 +99,7 @@ class LongTermMemory:
         source: str = "",
         metadata: dict | None = None,
         enterprise_id: str = "legacy",
+        kb_id: str = "",
     ) -> str:
         """添加文档到向量库"""
         doc_id = hashlib.md5(content.encode()).hexdigest()[:12]
@@ -114,6 +115,7 @@ class LongTermMemory:
         chroma_metadata = {
             "source": source,
             "enterprise_id": enterprise_id,
+            "kb_id": kb_id,
             "metadata_json": json.dumps(metadata or {}, ensure_ascii=False),
         }
 
@@ -140,7 +142,7 @@ class LongTermMemory:
         return doc_id
 
     def add_documents_batch(
-        self, documents: list[dict], enterprise_id: str = "legacy"
+        self, documents: list[dict], enterprise_id: str = "legacy", kb_id: str = ""
     ) -> list[str]:
         """批量添加文档"""
         doc_ids = []
@@ -150,6 +152,7 @@ class LongTermMemory:
                 source=doc.get("source", ""),
                 metadata=doc.get("metadata", {}),
                 enterprise_id=enterprise_id,
+                kb_id=kb_id,
             )
             doc_ids.append(doc_id)
         return doc_ids
@@ -163,14 +166,17 @@ class LongTermMemory:
         return []
 
     def search(
-        self, query: str, top_k: int = 5, enterprise_id: str | None = None
+        self, query: str, top_k: int = 5, enterprise_id: str | None = None,
+        kb_id: str | None = None,
     ) -> list[dict]:
-        """语义相似度检索，支持按 enterprise_id 过滤"""
+        """语义相似度检索，支持按 enterprise_id 和 kb_id 过滤"""
         if self._collection is not None:
             try:
-                # 构建 where 过滤条件
+                # 构建 where 过滤条件（kb_id 优先，其次 enterprise_id）
                 where_filter = None
-                if enterprise_id is not None:
+                if kb_id is not None:
+                    where_filter = {"kb_id": kb_id}
+                elif enterprise_id is not None:
                     where_filter = {"enterprise_id": enterprise_id}
 
                 if self._embed_fn is not None:

@@ -60,10 +60,11 @@ class KnowledgeRAGAgent:
 
     @trace_agent_call("rag_retrieve")
     async def retrieve_documents(
-        self, query: str, top_k: int = 5, enterprise_id: str | None = None
+        self, query: str, top_k: int = 5, enterprise_id: str | None = None,
+        kb_id: str | None = None,
     ) -> list[dict]:
-        """从向量数据库检索相关文档，支持企业级过滤"""
-        docs = self.long_term_memory.search(query, top_k=top_k, enterprise_id=enterprise_id)
+        """从向量数据库检索相关文档，支持企业级和 KB 级过滤"""
+        docs = self.long_term_memory.search(query, top_k=top_k, enterprise_id=enterprise_id, kb_id=kb_id)
         return docs
 
     @trace_agent_call("rag_rerank")
@@ -137,20 +138,25 @@ class KnowledgeRAGAgent:
         original_query = messages[-1].content
 
         # 收集所有需要搜索的 ID：企业自己的 + 分配到的 KB
-        search_ids = [enterprise_id] if enterprise_id else []
         try:
             from auth.kb_store import KnowledgeBaseStore
             kbs = KnowledgeBaseStore()
-            assigned = kbs.list_for_enterprise(enterprise_id) if enterprise_id else []
-            search_ids.extend(assigned)
+            assigned_kb_ids = kbs.list_for_enterprise(enterprise_id) if enterprise_id else []
         except Exception:
-            pass
+            assigned_kb_ids = []
 
-        # 搜索每个 ID，合并结果
+        # 搜索：先搜企业自己的文档（enterprise_id），再搜每个分配的 KB（kb_id）
         all_docs = []
         seen = set()
-        for sid in search_ids:
-            docs = await self.retrieve_documents(original_query, top_k=5, enterprise_id=sid)
+        # 1) 企业自己的文档
+        if enterprise_id:
+            docs = await self.retrieve_documents(original_query, top_k=5, enterprise_id=enterprise_id)
+            for d in docs:
+                seen.add(d["id"])
+                all_docs.append(d)
+        # 2) 分配的 KB 文档
+        for kbid in assigned_kb_ids:
+            docs = await self.retrieve_documents(original_query, top_k=5, kb_id=kbid)
             for d in docs:
                 if d["id"] not in seen:
                     seen.add(d["id"])

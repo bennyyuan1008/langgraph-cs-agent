@@ -134,13 +134,12 @@ async def lifespan(app: FastAPI):
     session_store.init_table()
     kb_store.init_table()
 
-    # 自动创建默认知识库（如果不存在）并分配给 demo 和 E001
+    # 自动创建默认知识库（如果不存在）并分配给所有已有企业
     existing = kb_store.list_all()
     if not existing:
         default_kb = kb_store.create("通用FAQ", "系统默认知识库")
-        kb_store.assign(default_kb["kb_id"], "demo")
-        if enterprise_store.get_by_id("E001"):
-            kb_store.assign(default_kb["kb_id"], "E001")
+        for ent in enterprise_store.list_all():
+            kb_store.assign(default_kb["kb_id"], ent["enterprise_id"])
 
     # AsyncSqliteSaver — 异步调用 + 持久化，生命周期 = app 生命周期
     db_path = str(Path(__file__).resolve().parent.parent / "data" / "system.db")
@@ -712,7 +711,7 @@ async def admin_import_kb(
         d["metadata"]["kb_id"] = kb_id
         d["metadata"]["kb_name"] = kb_info.get("name", "")
 
-    doc_ids = long_term_memory.add_documents_batch(docs, enterprise_id=kb_id)
+    doc_ids = long_term_memory.add_documents_batch(docs, enterprise_id="kb", kb_id=kb_id)
     elapsed = int((time.time() - start) * 1000)
     return {"total": len(docs), "imported": len(doc_ids), "doc_ids": doc_ids, "duration_ms": elapsed}
 
