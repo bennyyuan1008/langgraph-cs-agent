@@ -161,12 +161,17 @@ async function loadUsers() {
   loadEnterpriseOptions()
 }
 
-function showAddUser() {
+async function showAddUser() {
+  // 加载企业列表作为下拉选项
+  const resp = await fetch('/api/admin/enterprises', { headers: authHeaders() })
+  const d = await resp.json()
+  const options = d.enterprises.map(e => `<option value="${e.enterprise_id}" ${e.enterprise_id===state.enterpriseId?'selected':''}>${e.name || e.enterprise_id}</option>`).join('')
+
   const panel = $('#user-form')
   panel.style.display = 'block'
   panel.innerHTML = `
     <h3>新增用户</h3>
-    <input id="new-user-ent" placeholder="企业ID"><br>
+    <select id="new-user-ent">${options}</select><br>
     <input id="new-user-name" placeholder="用户名"><br>
     <input id="new-user-pass" type="password" placeholder="密码"><br>
     <input id="new-user-display" placeholder="显示名"><br>
