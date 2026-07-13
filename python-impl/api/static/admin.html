@@ -86,11 +86,17 @@
 
     <!-- 知识库概览 -->
     <section id="tab-knowledge" class="tab-content">
-      <h2>📚 知识库概览</h2>
+      <h2>📚 知识库管理</h2>
+      <div style="margin-bottom:12px">
+        <button id="btn-add-kb">＋ 新建知识库</button>
+        <button id="btn-import-kb" style="display:none">📥 导入文档</button>
+        <input type="file" id="kb-import-file" accept=".json,.csv,.txt,.xlsx" style="display:none">
+      </div>
       <table class="data-table" id="knowledge-table">
-        <thead><tr><th>企业 ID</th><th>企业名称</th><th>文档数</th></tr></thead>
+        <thead><tr><th>知识库</th><th>描述</th><th>分配企业</th><th>操作</th></tr></thead>
         <tbody></tbody>
       </table>
+      <div id="kb-form" class="detail-panel" style="display:none"></div>
     </section>
   </main>
 

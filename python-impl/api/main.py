@@ -33,6 +33,7 @@ from auth.enterprise_store import EnterpriseStore
 from auth.user_store import UserStore
 from auth.jwt_handler import create_access_token
 from auth.dependencies import get_current_enterprise, optional_current_enterprise, require_admin
+from auth.kb_store import KnowledgeBaseStore
 
 import sqlite3
 from datetime import datetime
@@ -117,6 +118,7 @@ class SessionStore:
 
 
 session_store = SessionStore()
+kb_store = KnowledgeBaseStore()
 
 
 @asynccontextmanager
@@ -130,6 +132,15 @@ async def lifespan(app: FastAPI):
     )
 
     session_store.init_table()
+    kb_store.init_table()
+
+    # 自动创建默认知识库（如果不存在）并分配给 demo 和 E001
+    existing = kb_store.list_all()
+    if not existing:
+        default_kb = kb_store.create("通用FAQ", "系统默认知识库")
+        kb_store.assign(default_kb["kb_id"], "demo")
+        if enterprise_store.get_by_id("E001"):
+            kb_store.assign(default_kb["kb_id"], "E001")
 
     # AsyncSqliteSaver — 异步调用 + 持久化，生命周期 = app 生命周期
     db_path = str(Path(__file__).resolve().parent.parent / "data" / "system.db")
@@ -597,21 +608,129 @@ async def admin_update_ticket_status(
     return {"ticket": ticket}
 
 
+# ── 知识库管理 ─────────────────────────────────────────
+
 @app.get("/api/admin/knowledge")
 async def admin_knowledge_overview(
     admin: dict = Depends(require_admin),
 ):
-    """知识库概览 — 按企业"""
-    enterprises = enterprise_store.list_all()
-    result = []
-    for e in enterprises:
-        ent_id = e["enterprise_id"]
-        result.append({
-            "enterprise_id": ent_id,
-            "name": e["name"],
-            "document_count": long_term_memory.count(enterprise_id=ent_id),
-        })
-    return {"knowledge": result}
+    """知识库概览 — 命名知识库 + 企业分配"""
+    kbs = kb_store.overview()
+    # 加上文档数（从 Chroma 统计 kb_id）
+    for kb in kbs:
+        kb["document_count"] = long_term_memory.count(enterprise_id=None)  # 暂用全局计数，后续按 kb_id
+    return {"knowledge": kbs}
+
+
+@app.post("/api/admin/knowledge")
+async def admin_create_kb(
+    data: dict,
+    admin: dict = Depends(require_admin),
+):
+    """创建命名知识库"""
+    kb = kb_store.create(data["name"], data.get("description", ""))
+    # 分配给企业
+    for ent_id in data.get("enterprise_ids", []):
+        kb_store.assign(kb["kb_id"], ent_id)
+    kb["enterprises"] = data.get("enterprise_ids", [])
+    return {"knowledge_base": kb}
+
+
+@app.delete("/api/admin/knowledge/{kb_id}")
+async def admin_delete_kb(
+    kb_id: str,
+    admin: dict = Depends(require_admin),
+):
+    kb_store.delete(kb_id)
+    return {"deleted": True}
+
+
+@app.post("/api/admin/knowledge/{kb_id}/assign")
+async def admin_assign_kb(
+    kb_id: str,
+    data: dict,
+    admin: dict = Depends(require_admin),
+):
+    """分配/取消分配知识库给企业"""
+    ent_id = data["enterprise_id"]
+    if data.get("remove"):
+        kb_store.unassign(kb_id, ent_id)
+    else:
+        kb_store.assign(kb_id, ent_id)
+    return {"kb_id": kb_id, "enterprises": kb_store.get_assignments(kb_id)}
+
+
+@app.post("/api/admin/knowledge/{kb_id}/import")
+async def admin_import_kb(
+    kb_id: str,
+    file: UploadFile = File(...),
+    format: str = Form("json"),
+    content_field: str = Form("content"),
+    source_field: str = Form(""),
+    admin: dict = Depends(require_admin),
+):
+    """向指定知识库导入文档"""
+    if format not in ("json", "csv", "txt"):
+        raise HTTPException(status_code=400, detail=f"不支持的格式: {format}")
+
+    kb = kb_store.overview()
+    kb_info = next((k for k in kb if k["kb_id"] == kb_id), None)
+    if not kb_info:
+        raise HTTPException(status_code=404, detail="知识库不存在")
+
+    raw = await file.read()
+    start = time.time()
+    docs = []
+
+    if format == "json":
+        data = json.loads(raw)
+        if isinstance(data, dict): data = [data]
+        for item in data:
+            content = item.get("content", "")
+            if content.strip():
+                docs.append({"content": content, "source": item.get("source", file.filename or "upload"), "metadata": item.get("metadata", {})})
+    elif format == "csv":
+        text = raw.decode("utf-8")
+        reader = csv.DictReader(io.StringIO(text))
+        for row in reader:
+            content = row.get(content_field, "")
+            if not content.strip(): continue
+            source = row.get(source_field, file.filename) if source_field else file.filename
+            metadata = {k: v for k, v in row.items() if k != content_field and k != source_field and v}
+            docs.append({"content": content, "source": source, "metadata": metadata})
+    elif format == "txt":
+        text = raw.decode("utf-8")
+        chunks = long_term_memory._chunk_text(text)
+        for chunk in chunks:
+            docs.append({"content": chunk, "source": file.filename or "upload", "metadata": {}})
+
+    if not docs: return {"total": 0, "imported": 0, "doc_ids": []}
+
+    # 用 kb_id 作为 enterprise_id 写入 Chroma（让每个 KB 的数据隔离）
+    # 同时保留原始 enterprise_id 在 metadata 里
+    for d in docs:
+        d["metadata"]["kb_id"] = kb_id
+        d["metadata"]["kb_name"] = kb_info.get("name", "")
+
+    doc_ids = long_term_memory.add_documents_batch(docs, enterprise_id=kb_id)
+    elapsed = int((time.time() - start) * 1000)
+    return {"total": len(docs), "imported": len(doc_ids), "doc_ids": doc_ids, "duration_ms": elapsed}
+
+
+@app.put("/api/admin/knowledge/{kb_id}")
+async def admin_update_kb(
+    kb_id: str,
+    data: dict,
+    admin: dict = Depends(require_admin),
+):
+    """更新知识库名称"""
+    from auth.kb_store import KnowledgeBaseStore as KBS
+    conn = sqlite3.connect(str(_DB_PATH))
+    conn.execute("UPDATE knowledge_bases SET name=?, description=? WHERE kb_id=?",
+                 (data.get("name", ""), data.get("description", ""), kb_id))
+    conn.commit()
+    conn.close()
+    return {"updated": True}
 
 
 @app.get("/health")

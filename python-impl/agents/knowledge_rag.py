@@ -123,13 +123,11 @@ class KnowledgeRAGAgent:
     @trace_agent_call("knowledge_rag_process")
     async def process(self, state: dict[str, Any]) -> dict[str, Any]:
         """
-        简化RAG流程（作为Graph节点）：
-        1. 向量检索（按 enterprise_id 过滤）          Chroma
-        2. 重排序                                      LLM
-        3. 生成回答                                    LLM
-
-        注：query 改写已去掉。Gatekeeper 已确保问题足够清晰，
-            无需再做 LLM 改写，直接用原文检索。
+        RAG流程（多 KB 搜索）：
+        1. 获取企业分配的 KB 列表
+        2. 向量检索（按 enterprise_id + 所有分配的 kb_id）
+        3. 重排序
+        4. 生成回答
         """
         messages = state.get("messages", [])
         enterprise_id = state.get("enterprise_id", None)
@@ -138,11 +136,31 @@ class KnowledgeRAGAgent:
 
         original_query = messages[-1].content
 
-        raw_docs = await self.retrieve_documents(
-            original_query, top_k=5, enterprise_id=enterprise_id
-        )
+        # 收集所有需要搜索的 ID：企业自己的 + 分配到的 KB
+        search_ids = [enterprise_id] if enterprise_id else []
+        try:
+            from auth.kb_store import KnowledgeBaseStore
+            kbs = KnowledgeBaseStore()
+            assigned = kbs.list_for_enterprise(enterprise_id) if enterprise_id else []
+            search_ids.extend(assigned)
+        except Exception:
+            pass
 
-        reranked_docs = await self.rerank_documents(original_query, raw_docs, top_k=3)
+        # 搜索每个 ID，合并结果
+        all_docs = []
+        seen = set()
+        for sid in search_ids:
+            docs = await self.retrieve_documents(original_query, top_k=5, enterprise_id=sid)
+            for d in docs:
+                if d["id"] not in seen:
+                    seen.add(d["id"])
+                    all_docs.append(d)
+
+        # 按相似度排序取 top-5
+        all_docs.sort(key=lambda d: d.get("score", 0), reverse=True)
+        all_docs = all_docs[:5]
+
+        reranked_docs = await self.rerank_documents(original_query, all_docs, top_k=3)
 
         answer = await self.generate_answer(original_query, reranked_docs)
 

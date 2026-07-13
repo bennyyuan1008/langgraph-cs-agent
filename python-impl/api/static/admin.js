@@ -256,10 +256,91 @@ async function loadKnowledge() {
     var d = await resp.json()
     var rows = ''
     ;(d.knowledge||[]).forEach(function (k) {
-      rows += '<tr><td>' + k.enterprise_id + '</td><td>' + k.name + '</td><td>' + k.document_count + '</td></tr>'
+      rows += '<tr><td><b>' + k.name + '</b><br><small>' + k.kb_id + '</small></td>'
+        + '<td>' + (k.description||'') + '</td>'
+        + '<td>' + (k.enterprises||[]).join(', ') + '</td>'
+        + '<td>'
+        + '<button onclick="window._importToKb(\'' + k.kb_id + '\')">📥 导入</button> '
+        + '<button onclick="window._assignKb(\'' + k.kb_id + '\',\'' + (k.enterprises||[]).join(',') + '\')">🔗 分配</button> '
+        + '<button onclick="window._deleteKb(\'' + k.kb_id + '\')">删除</button>'
+        + '</td></tr>'
     })
     var tb = $('#knowledge-table tbody'); if (tb) tb.innerHTML = rows
   } catch (err) { console.error('knowledge', err) }
+}
+
+window._showAddKb = function () {
+  var panel = $('#kb-form'); if (!panel) return
+  panel.style.display = 'block'
+  panel.innerHTML = '<h3>新建知识库</h3>'
+    + '<input id="new-kb-name" placeholder="知识库名称"><br>'
+    + '<input id="new-kb-desc" placeholder="描述"><br>'
+    + '<button onclick="window._createKb()">创建</button> '
+    + '<button onclick="document.getElementById(\'kb-form\').style.display=\'none\'">取消</button>'
+}
+
+window._createKb = async function () {
+  var enterprises = await fetch('/api/admin/enterprises', { headers: authHeaders() }).then(r => r.json())
+  var selectedEnts = prompt('分配给哪些企业？（用逗号分隔，留空则不分配）\n可用企业: ' + (enterprises.enterprises||[]).map(e => e.enterprise_id).join(', '))
+  var entIds = selectedEnts ? selectedEnts.split(',').map(s => s.trim()).filter(Boolean) : []
+  var resp = await fetch('/api/admin/knowledge', {
+    method: 'POST', headers: authHeaders(),
+    body: JSON.stringify({ name: $('#new-kb-name').value, description: $('#new-kb-desc').value, enterprise_ids: entIds })
+  })
+  if (resp.ok) { showMsg('知识库创建成功'); loadKnowledge(); var f = $('#kb-form'); if (f) f.style.display = 'none' }
+  else { var e = await resp.json(); showMsg(e.detail || '创建失败', false) }
+}
+
+window._deleteKb = async function (kbId) {
+  if (!confirm('确认删除该知识库？关联分配也会删除。')) return
+  await fetch('/api/admin/knowledge/' + kbId, { method: 'DELETE', headers: authHeaders() })
+  showMsg('已删除'); loadKnowledge()
+}
+
+window._assignKb = async function (kbId, currentEnts) {
+  var enterprises = await fetch('/api/admin/enterprises', { headers: authHeaders() }).then(r => r.json())
+  var entList = (enterprises.enterprises||[]).map(e => e.enterprise_id).join(', ')
+  var input = prompt('修改分配企业（逗号分隔，留空取消所有分配）\n可用: ' + entList + '\n当前: ' + currentEnts, currentEnts)
+  if (input === null) return
+  var newEnts = input.split(',').map(s => s.trim()).filter(Boolean)
+  var oldEnts = currentEnts.split(',').map(s => s.trim()).filter(Boolean)
+  // 取消不在新列表里的
+  for (var i = 0; i < oldEnts.length; i++) {
+    if (newEnts.indexOf(oldEnts[i]) === -1) {
+      await fetch('/api/admin/knowledge/' + kbId + '/assign', {
+        method: 'POST', headers: authHeaders(),
+        body: JSON.stringify({ enterprise_id: oldEnts[i], remove: true })
+      })
+    }
+  }
+  // 添加新列表里不在旧列表的
+  for (var j = 0; j < newEnts.length; j++) {
+    if (oldEnts.indexOf(newEnts[j]) === -1) {
+      await fetch('/api/admin/knowledge/' + kbId + '/assign', {
+        method: 'POST', headers: authHeaders(),
+        body: JSON.stringify({ enterprise_id: newEnts[j] })
+      })
+    }
+  }
+  showMsg('分配已更新'); loadKnowledge()
+}
+
+window._importToKb = async function (kbId) {
+  var input = document.createElement('input')
+  input.type = 'file'; input.accept = '.json,.csv,.txt'
+  input.onchange = async function () {
+    var file = input.files[0]; if (!file) return
+    var formData = new FormData()
+    formData.append('file', file)
+    formData.append('format', file.name.endsWith('.json') ? 'json' : file.name.endsWith('.csv') ? 'csv' : 'txt')
+    formData.append('content_field', 'content')
+    showMsg('导入中...')
+    var resp = await fetch('/api/admin/knowledge/' + kbId + '/import', { method: 'POST', headers: authHeaders(), body: formData })
+    var d = await resp.json()
+    showMsg('导入完成: ' + d.imported + ' 条文档, ' + (d.duration_ms||0) + 'ms')
+    loadKnowledge()
+  }
+  input.click()
 }
 
 // ── 工具 ──
@@ -288,5 +369,6 @@ var btnFt = $('#btn-filter-tickets'); if (btnFt) btnFt.addEventListener('click',
 var btnFu = $('#btn-filter-users'); if (btnFu) btnFu.addEventListener('click', loadUsers)
 var btnAu = $('#btn-add-user'); if (btnAu) btnAu.addEventListener('click', window._showAddUser)
 var btnAe = $('#btn-add-enterprise'); if (btnAe) btnAe.addEventListener('click', window._showAddEnterprise)
+var btnAk = $('#btn-add-kb'); if (btnAk) btnAk.addEventListener('click', window._showAddKb)
 
 }) // DOMContentLoaded
