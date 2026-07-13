@@ -269,20 +269,26 @@ async function loadKnowledge() {
   } catch (err) { console.error('knowledge', err) }
 }
 
-window._showAddKb = function () {
+window._showAddKb = async function () {
+  var enterprises = await fetch('/api/admin/enterprises', { headers: authHeaders() }).then(r => r.json())
   var panel = $('#kb-form'); if (!panel) return
   panel.style.display = 'block'
+  var checks = ''
+  ;(enterprises.enterprises||[]).forEach(function(e) {
+    checks += '<label style=\"display:block;margin:4px 0\"><input type=\"checkbox\" class=\"new-kb-ent\" value=\"' + e.enterprise_id + '\"> ' + (e.name||e.enterprise_id) + ' (' + e.enterprise_id + ')</label>'
+  })
   panel.innerHTML = '<h3>新建知识库</h3>'
-    + '<input id="new-kb-name" placeholder="知识库名称"><br>'
-    + '<input id="new-kb-desc" placeholder="描述"><br>'
-    + '<button onclick="window._createKb()">创建</button> '
+    + '<input id=\"new-kb-name\" placeholder=\"知识库名称\"><br>'
+    + '<input id=\"new-kb-desc\" placeholder=\"描述\"><br>'
+    + '<p style=\"margin:8px 0 4px;font-size:13px\">分配给企业：</p>' + checks
+    + '<button onclick=\"window._createKb()\">创建</button> '
     + '<button onclick="document.getElementById(\'kb-form\').style.display=\'none\'">取消</button>'
 }
 
 window._createKb = async function () {
-  var enterprises = await fetch('/api/admin/enterprises', { headers: authHeaders() }).then(r => r.json())
-  var selectedEnts = prompt('分配给哪些企业？（用逗号分隔，留空则不分配）\n可用企业: ' + (enterprises.enterprises||[]).map(e => e.enterprise_id).join(', '))
-  var entIds = selectedEnts ? selectedEnts.split(',').map(s => s.trim()).filter(Boolean) : []
+  var checks = document.querySelectorAll('.new-kb-ent')
+  var entIds = []
+  checks.forEach(function(cb) { if (cb.checked) entIds.push(cb.value) })
   var resp = await fetch('/api/admin/knowledge', {
     method: 'POST', headers: authHeaders(),
     body: JSON.stringify({ name: $('#new-kb-name').value, description: $('#new-kb-desc').value, enterprise_ids: entIds })
@@ -299,23 +305,36 @@ window._deleteKb = async function (kbId) {
 
 window._assignKb = async function (kbId, currentEnts) {
   var enterprises = await fetch('/api/admin/enterprises', { headers: authHeaders() }).then(r => r.json())
-  var entList = (enterprises.enterprises||[]).map(e => e.enterprise_id).join(', ')
-  var input = prompt('修改分配企业（逗号分隔，留空取消所有分配）\n可用: ' + entList + '\n当前: ' + currentEnts, currentEnts)
-  if (input === null) return
-  var newEnts = input.split(',').map(s => s.trim()).filter(Boolean)
-  var oldEnts = currentEnts.split(',').map(s => s.trim()).filter(Boolean)
-  // 取消不在新列表里的
-  for (var i = 0; i < oldEnts.length; i++) {
-    if (newEnts.indexOf(oldEnts[i]) === -1) {
+  var curList = currentEnts ? currentEnts.split(',').map(function(s){ return s.trim() }).filter(Boolean) : []
+  var panel = $('#kb-form'); if (!panel) return
+  panel.style.display = 'block'
+  var checks = ''
+  ;(enterprises.enterprises||[]).forEach(function(e) {
+    var checked = curList.indexOf(e.enterprise_id) >= 0 ? ' checked' : ''
+    checks += '<label style=\"display:block;margin:4px 0\"><input type=\"checkbox\" class=\"kb-ent-check\" value=\"' + e.enterprise_id + '\"' + checked + '> ' + (e.name||e.enterprise_id) + ' (' + e.enterprise_id + ')</label>'
+  })
+  panel.innerHTML = '<h3>分配企业</h3>' + checks
+    + '<button onclick="window._saveAssignKb(\'' + kbId + '\',\'' + currentEnts + '\')">保存</button> '
+    + '<button onclick="document.getElementById(\'kb-form\').style.display=\'none\'">取消</button>'
+}
+
+window._saveAssignKb = async function (kbId, currentEnts) {
+  var curList = currentEnts ? currentEnts.split(',').map(function(s){ return s.trim() }).filter(Boolean) : []
+  var checks = document.querySelectorAll('.kb-ent-check')
+  var newEnts = []
+  checks.forEach(function(cb) { if (cb.checked) newEnts.push(cb.value) })
+  // 取消未选中的
+  for (var i = 0; i < curList.length; i++) {
+    if (newEnts.indexOf(curList[i]) === -1) {
       await fetch('/api/admin/knowledge/' + kbId + '/assign', {
         method: 'POST', headers: authHeaders(),
-        body: JSON.stringify({ enterprise_id: oldEnts[i], remove: true })
+        body: JSON.stringify({ enterprise_id: curList[i], remove: true })
       })
     }
   }
-  // 添加新列表里不在旧列表的
+  // 添加新选中的
   for (var j = 0; j < newEnts.length; j++) {
-    if (oldEnts.indexOf(newEnts[j]) === -1) {
+    if (curList.indexOf(newEnts[j]) === -1) {
       await fetch('/api/admin/knowledge/' + kbId + '/assign', {
         method: 'POST', headers: authHeaders(),
         body: JSON.stringify({ enterprise_id: newEnts[j] })
@@ -323,6 +342,7 @@ window._assignKb = async function (kbId, currentEnts) {
     }
   }
   showMsg('分配已更新'); loadKnowledge()
+  var panel = $('#kb-form'); if (panel) panel.style.display = 'none'
 }
 
 window._importToKb = async function (kbId) {
