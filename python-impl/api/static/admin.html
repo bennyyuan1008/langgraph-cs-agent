@@ -19,7 +19,7 @@
     </nav>
     <div class="admin-footer">
       <span id="admin-name"></span>
-      <button onclick="logout()" class="logout-btn-sm">退出</button>
+      <button onclick="window._logout()" class="logout-btn-sm">退出</button>
     </div>
   </aside>
 
@@ -48,7 +48,7 @@
           <option value="resolved">已解决</option><option value="closed">已关闭</option>
           <option value="escalated">已升级</option>
         </select>
-        <button onclick="loadTickets()">🔍 筛选</button>
+        <button id="btn-filter-tickets">🔍 筛选</button>
       </div>
       <table class="data-table" id="tickets-table">
         <thead><tr><th>工单号</th><th>企业</th><th>类型</th><th>优先级</th><th>状态</th><th>摘要</th><th>操作</th></tr></thead>
@@ -62,8 +62,8 @@
       <h2>👥 用户管理</h2>
       <div class="filter-bar">
         <select id="user-filter-ent"><option value="">全部企业</option></select>
-        <button onclick="loadUsers()">🔍 筛选</button>
-        <button onclick="showAddUser()" style="margin-left:auto">＋ 新增用户</button>
+        <button id="btn-filter-users">🔍 筛选</button>
+        <button id="btn-add-user" style="margin-left:auto">＋ 新增用户</button>
       </div>
       <table class="data-table" id="users-table">
         <thead><tr><th>用户 ID</th><th>企业</th><th>用户名</th><th>显示名</th><th>角色</th><th>操作</th></tr></thead>
@@ -75,7 +75,7 @@
     <!-- 企业管理 -->
     <section id="tab-enterprises" class="tab-content">
       <h2>🏢 企业管理</h2>
-      <button onclick="showAddEnterprise()" style="margin-bottom:12px">＋ 新增企业</button>
+      <button id="btn-add-enterprise" style="margin-bottom:12px">＋ 新增企业</button>
       <table class="data-table" id="enterprises-table">
         <thead><tr><th>企业 ID</th><th>名称</th><th>创建时间</th><th>操作</th></tr></thead>
         <tbody></tbody>
