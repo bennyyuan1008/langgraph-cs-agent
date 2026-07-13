@@ -230,8 +230,11 @@ async function loadEnterprises() {
   const d = await resp.json()
   let rows = ''
   d.enterprises.forEach(e => {
-    rows += `<tr><td>${e.enterprise_id}</td><td>${e.name}</td><td>${e.created_at.slice(0,10)}</td>
-      <td><button onclick="deleteEnterprise('${e.enterprise_id}')">删除</button></td></tr>`
+    rows += `<tr><td>${e.enterprise_id}</td><td id="ent-name-${e.enterprise_id}">${e.name}</td><td>${e.created_at.slice(0,10)}</td>
+      <td>
+        <button onclick="showEditEnterprise('${e.enterprise_id}','${e.name.replace(/'/g, \"\\'\")}')">编辑</button>
+        <button onclick="deleteEnterprise('${e.enterprise_id}')">删除</button>
+      </td></tr>`
   })
   $('#enterprises-table tbody').innerHTML = rows
 }
@@ -243,7 +246,6 @@ function showAddEnterprise() {
     <h3>新增企业</h3>
     <input id="new-ent-id" placeholder="企业ID"><br>
     <input id="new-ent-name" placeholder="企业名称"><br>
-    <input id="new-ent-pass" type="password" placeholder="管理员密码"><br>
     <button onclick="createEnterprise()">创建</button>
     <button onclick="$('#ent-form').style.display='none'">取消</button>
   `
@@ -255,17 +257,31 @@ async function createEnterprise() {
     body: JSON.stringify({
       enterprise_id: $('#new-ent-id').value,
       name: $('#new-ent-name').value,
-      password: $('#new-ent-pass').value,
     }),
   })
   if (resp.ok) { showMsg('企业创建成功'); loadEnterprises(); $('#ent-form').style.display = 'none' }
   else { const e = await resp.json(); showMsg(e.detail || '创建失败', false) }
 }
 
-async function deleteEnterprise(eid) {
-  if (!confirm('确认删除企业 ' + eid + '？将同时删除该企业所有用户。')) return
-  await fetch('/api/admin/enterprises/' + eid, { method: 'DELETE', headers: authHeaders() })
-  showMsg('已删除'); loadEnterprises()
+function showEditEnterprise(eid, name) {
+  const panel = $('#ent-form')
+  panel.style.display = 'block'
+  panel.innerHTML = `
+    <h3>编辑企业: ${eid}</h3>
+    <input id="edit-ent-name" placeholder="企业名称" value="${name}"><br>
+    <button onclick="updateEnterprise('${eid}')">保存</button>
+    <button onclick="$('#ent-form').style.display='none'">取消</button>
+  `
+}
+
+async function updateEnterprise(eid) {
+  const resp = await fetch('/api/admin/enterprises/' + eid, {
+    method: 'PUT', headers: authHeaders(),
+    body: JSON.stringify({ name: $('#edit-ent-name').value }),
+  })
+  if (resp.ok) {
+    showMsg('保存成功'); loadEnterprises(); $('#ent-form').style.display = 'none'
+  } else { const e = await resp.json(); showMsg(e.detail || '更新失败', false) }
 }
 
 // ── 工具 ──

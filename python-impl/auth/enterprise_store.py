@@ -46,11 +46,11 @@ class EnterpriseStore:
             conn.close()
 
     def register(
-        self, enterprise_id: str, name: str, password: str
+        self, enterprise_id: str, name: str, password: str = ""
     ) -> dict[str, Any]:
-        """注册新企业"""
+        """注册新企业（password 可选，用于企业级管理员账号）"""
         now = datetime.now().isoformat()
-        password_hash = _pwd_ctx.hash(password)
+        password_hash = _pwd_ctx.hash(password) if password else _pwd_ctx.hash(enterprise_id)
         conn = self._get_conn()
         try:
             conn.execute(
@@ -68,6 +68,23 @@ class EnterpriseStore:
             "name": name,
             "created_at": now,
         }
+
+    def update_enterprise(
+        self, enterprise_id: str, name: str = None
+    ) -> dict[str, Any] | None:
+        """更新企业信息"""
+        if not name:
+            return self.get_by_id(enterprise_id)
+        conn = self._get_conn()
+        try:
+            conn.execute(
+                "UPDATE enterprises SET name = ? WHERE enterprise_id = ?",
+                (name, enterprise_id),
+            )
+            conn.commit()
+            return self.get_by_id(enterprise_id)
+        finally:
+            conn.close()
 
     def authenticate(
         self, enterprise_id: str, password: str

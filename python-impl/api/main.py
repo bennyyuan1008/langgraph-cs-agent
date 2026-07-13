@@ -454,8 +454,23 @@ async def admin_create_enterprise(
     data: dict,
     admin: dict = Depends(require_admin),
 ):
-    ent = enterprise_store.register(data["enterprise_id"], data["name"], data["password"])
-    return {"enterprise": ent}
+    try:
+        ent = enterprise_store.register(data["enterprise_id"], data["name"])
+        return {"enterprise": ent}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.put("/api/admin/enterprises/{enterprise_id}")
+async def admin_update_enterprise(
+    enterprise_id: str,
+    data: dict,
+    admin: dict = Depends(require_admin),
+):
+    ent = enterprise_store.update_enterprise(enterprise_id, data.get("name"))
+    if not ent:
+        raise HTTPException(status_code=404, detail="企业不存在")
+    return {"enterprise": {"enterprise_id": ent["enterprise_id"], "name": ent["name"], "created_at": ent["created_at"]}}
 
 
 @app.delete("/api/admin/enterprises/{enterprise_id}")
