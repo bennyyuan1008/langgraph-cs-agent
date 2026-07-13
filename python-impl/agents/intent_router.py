@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_openai import ChatOpenAI
 
 from tracing.otel_config import trace_agent_call
@@ -216,9 +216,11 @@ class IntentRouterAgent:
         # 问候/追问 → 直接回复，不走后续流程
         if result.gate_decision in ("greeting", "clarify"):
             final_response = result.final_response or result.clarify_question
-            # 简单敏感词检查（本地正则）
-            new_state["final_response"] = _quick_compliance_check(final_response)
+            final_response = _quick_compliance_check(final_response)
+            new_state["final_response"] = final_response
             new_state["compliance_passed"] = True
+            # 把 AIMessage 写入 messages，确保 checkpoint 持久化
+            new_state["messages"] = [AIMessage(content=final_response)]
 
         return new_state
 
