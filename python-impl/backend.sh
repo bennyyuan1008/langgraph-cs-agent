@@ -15,4 +15,4 @@ fi
 . /mnt/workspace/venv/bin/activate
 cd /mnt/workspace/project/smart-cs-multi-agent-main/python-impl
 echo "[Backend] 启动中 (http://localhost:8001)"
-uvicorn api.main:app --port 8001
+uvicorn api.main:app --reload --port 8001

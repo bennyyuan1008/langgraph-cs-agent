@@ -131,11 +131,9 @@ class ConnectionManager:
         self._tickets: dict[str, list[WebSocket]] = {}    # ticket_id → 管理员连接
 
     async def connect_user(self, ws: WebSocket, session_id: str):
-        await ws.accept()
         self._sessions.setdefault(session_id, []).append(ws)
 
     async def connect_admin(self, ws: WebSocket, ticket_id: str):
-        await ws.accept()
         self._tickets.setdefault(ticket_id, []).append(ws)
 
     def disconnect(self, ws: WebSocket):
@@ -530,6 +528,7 @@ async def get_metrics():
 @app.websocket("/ws/chat")
 async def ws_chat(websocket: WebSocket, token: str = "", session_id: str = ""):
     """用户端 WebSocket —— 转人工后实时收发"""
+    await websocket.accept()
     from auth.jwt_handler import decode_access_token
     payload = decode_access_token(token)
     if not payload or not session_id:
@@ -566,6 +565,7 @@ async def ws_chat(websocket: WebSocket, token: str = "", session_id: str = ""):
 @app.websocket("/ws/admin/ticket/{ticket_id}")
 async def ws_admin_ticket(websocket: WebSocket, ticket_id: str, token: str = ""):
     """管理端 WebSocket —— 工单详情页实时收发"""
+    await websocket.accept()
     from auth.jwt_handler import decode_access_token
     payload = decode_access_token(token)
     if not payload or payload.get("role") != "admin":
