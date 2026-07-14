@@ -178,6 +178,16 @@ body {
   border: 1px solid var(--primary-border);
 }
 
+.session-row { display: flex; align-items: center; justify-content: space-between; }
+.session-actions { display: none; gap: 2px; flex-shrink: 0; }
+.session-item:hover .session-actions { display: flex; }
+.session-btn {
+  padding: 2px 5px; font-size: 11px; line-height: 1;
+  border: none; border-radius: 3px; background: transparent;
+  cursor: pointer; color: var(--text-secondary);
+}
+.session-btn:hover { color: var(--text-primary); background: var(--border); }
+
 .session-preview {
   font-size: 13px;
   color: var(--text-primary);
@@ -635,6 +645,25 @@ header p {
 .escalate-btn:hover {
   background: #fef2f2;
   border-color: #ef4444;
+}
+
+/* 人工服务中的激活态 */
+.escalate-btn.active {
+  color: #fff;
+  background: #ef4444;
+  border-color: #dc2626;
+  animation: pulse-border 2s infinite;
+  cursor: pointer;
+}
+
+.escalate-btn.active:hover {
+  background: #dc2626;
+  border-color: #b91c1c;
+}
+
+@keyframes pulse-border {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(239,68,68,0.4); }
+  50% { box-shadow: 0 0 0 6px rgba(239,68,68,0); }
 }
 
 /* ── 动画 ── */

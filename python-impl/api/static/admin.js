@@ -55,24 +55,60 @@ async function loadDashboard() {
     var resp = await fetch('/api/admin/dashboard', { headers: authHeaders() })
     if (resp.status === 401 || resp.status === 403) { logout(); return }
     var d = await resp.json()
-    var cards = [
-      ['🏢 企业数', d.enterprise_count], ['👥 用户数', d.user_count],
-      ['🎫 工单总数', d.ticket_total], ['📅 今日新增', d.ticket_today],
-      ['⏳ 待处理', d.pending_tickets], ['🚨 已升级', d.escalated_tickets],
+
+    // 顶部摘要
+    var summary = $('#dash-summary')
+    if (summary) summary.innerHTML = '<span class=\"dash-num\">' + d.ticket_total + '</span> 工单总量 &nbsp;|&nbsp; <span class=\"dash-num\">' + d.pending_tickets + '</span> 待处理 &nbsp;|&nbsp; <span class=\"dash-num\">' + d.enterprise_count + '</span> 企业'
+
+    // 核心卡片
+    var cardDefs = [
+      { icon: '🎫', label: '工单总数', num: d.ticket_total, color: '#3b82f6' },
+      { icon: '📅', label: '今日新增', num: d.ticket_today, color: '#10b981' },
+      { icon: '⏳', label: '待处理', num: d.pending_tickets, color: '#f59e0b' },
+      { icon: '🚨', label: '已升级', num: d.escalated_tickets, color: '#ef4444' },
+      { icon: '👥', label: '用户数', num: d.user_count, color: '#8b5cf6' },
     ]
-    var html = ''
-    cards.forEach(function (c) { html += '<div class="stat-card"><div class="stat-num">' + c[1] + '</div><div>' + c[0] + '</div></div>' })
-    var stats = $('#stats'); if (stats) stats.innerHTML = html
+    var cardsHtml = ''
+    cardDefs.forEach(function (c) {
+      cardsHtml += '<div class=\"dash-card\" style=\"border-top:3px solid ' + c.color + '\">'
+        + '<div class=\"dash-card-icon\">' + c.icon + '</div>'
+        + '<div class=\"dash-card-num\">' + c.num + '</div>'
+        + '<div class=\"dash-card-label\">' + c.label + '</div></div>'
+    })
+    var stats = $('#stats'); if (stats) stats.innerHTML = cardsHtml
 
+    // 状态分布 - 进度条风格
     var counts = d.ticket_by_status || {}
-    var labels = { created:'已创建', processing:'处理中', pending_review:'待审核', resolved:'已解决', closed:'已关闭', escalated:'已升级' }
+    var labels = { created:'已创建', processing:'处理中', pending_review:'待审核', resolved:'已解决', closed:'已关闭', escalated:'🚨已升级' }
+    var colors = { created:'#3b82f6', processing:'#f59e0b', pending_review:'#8b5cf6', resolved:'#10b981', closed:'#6b7280', escalated:'#ef4444' }
+    var total = d.ticket_total || 1
     var chartHtml = ''
-    for (var st in counts) { chartHtml += '<span class="status-tag">' + (labels[st]||st) + ': ' + counts[st] + '</span> ' }
-    var chart = $('#ticket-chart'); if (chart) chart.innerHTML = chartHtml || '<span>暂无工单</span>'
+    for (var st in counts) {
+      var pct = Math.round(counts[st] / total * 100)
+      chartHtml += '<div class=\"chart-row\"><span class=\"chart-label\">' + (labels[st]||st) + '</span>'
+        + '<div class=\"chart-bar-bg\"><div class=\"chart-bar-fill\" style=\"width:' + pct + '%;background:' + (colors[st]||'#999') + '\"></div></div>'
+        + '<span class=\"chart-num\">' + counts[st] + '</span></div>'
+    }
+    var chart = $('#ticket-chart'); if (chart) chart.innerHTML = chartHtml || '<div class=\"chart-empty\">暂无工单数据</div>'
 
-    var rows = ''
-    ;(d.enterprises||[]).forEach(function (e) { rows += '<tr><td>' + e.id + '</td><td>' + e.name + '</td></tr>' })
-    var tbody = $('#ent-summary tbody'); if (tbody) tbody.innerHTML = rows
+    // 各企业工单表格
+    var entHtml = ''
+    var entStats = d.enterprise_stats || []
+    if (entStats.length > 0) {
+      entHtml += '<table class=\"data-table\"><thead><tr><th>企业</th><th>总量</th><th>今日</th><th>待处理</th><th>已解决</th><th>已升级</th></tr></thead><tbody>'
+      entStats.forEach(function (e) {
+        entHtml += '<tr><td><b>' + e.name + '</b><br><small>' + e.enterprise_id + '</small></td>'
+          + '<td>' + e.total + '</td><td>' + e.today + '</td>'
+          + '<td><span style=\"color:#f59e0b\">' + (e.created + e.processing) + '</span></td>'
+          + '<td><span style=\"color:#10b981\">' + e.resolved + '</span></td>'
+          + '<td><span style=\"color:#ef4444\">' + e.escalated + '</span></td></tr>'
+      })
+      entHtml += '</tbody></table>'
+    } else {
+      entHtml = '<div class=\"chart-empty\">暂无企业数据</div>'
+    }
+    var entDiv = $('#ent-stats'); if (entDiv) entDiv.innerHTML = entHtml
+
     loadEnterpriseOptions()
   } catch (err) { console.error('dashboard', err) }
 }
@@ -87,34 +123,126 @@ async function loadTickets() {
     var resp = await fetch('/api/admin/tickets?' + params.toString(), { headers: authHeaders() })
     var d = await resp.json()
     var sl = { created:'已创建', processing:'处理中', pending_review:'待审核', resolved:'已解决', closed:'已关闭', escalated:'🚨已升级' }
-    var pl = { low:'普通', medium:'中等', high:'高', urgent:'🔥紧急' }
-    var rows = ''
+    var statColors = { escalated:'#ef4444', processing:'#f59e0b', created:'#3b82f6', pending_review:'#8b5cf6', resolved:'#10b981', closed:'#6b7280' }
+    var html = ''
     ;(d.tickets||[]).forEach(function (t) {
-      rows += '<tr><td><code>' + t.ticket_id + '</code></td><td>' + (t.enterprise_id||'') + '</td><td>' + t.type + '</td><td>' + (pl[t.priority]||t.priority) + '</td><td>' + (sl[t.status]||t.status) + '</td><td>' + (t.summary||'').slice(0,30) + '</td><td>'
-        + '<button onclick="window._viewTicket(\'' + t.ticket_id + '\')">查看</button> '
-        + '<button onclick="window._quickStatus(\'' + t.ticket_id + '\',\'processing\')">处理</button> '
-        + '<button onclick="window._quickStatus(\'' + t.ticket_id + '\',\'resolved\')">解决</button></td></tr>'
+      html += '<div class=\"ticket-card' + (t.status==='escalated'?' ticket-card-urgent':'') + '\" onclick=\"window._viewTicket(\'' + t.ticket_id + '\')\">'
+        + '<div class=\"ticket-card-header\"><code>' + t.ticket_id + '</code>'
+        + '<span class=\"ticket-status-dot\" style=\"background:' + (statColors[t.status]||'#999') + '\"></span>'
+        + '<span style=\"color:' + (statColors[t.status]||'#999') + ';font-weight:600;font-size:12px\">' + (sl[t.status]||t.status) + '</span>'
+        + '<span style=\"margin-left:auto;font-size:11px;color:var(--text-tertiary)\">' + (t.enterprise_id||'') + '</span></div>'
+        + '<div class=\"ticket-card-body\">' + (t.summary||'无摘要').slice(0,60) + '</div>'
+        + '<div class=\"ticket-card-footer\">' + (t.created_at||'').slice(0,16) + '</div></div>'
     })
-    var tb = $('#tickets-table tbody'); if (tb) tb.innerHTML = rows
+    var list = $('#tickets-list'); if (list) list.innerHTML = html || '<div class=\"ticket-empty\">暂无工单</div>'
     loadEnterpriseOptions()
   } catch (err) { console.error('tickets', err) }
 }
 
+var _wsAdmin = null
+
 window._viewTicket = async function (tid) {
+  // 断开旧连接
+  if (_wsAdmin) { _wsAdmin.close(); _wsAdmin = null }
+
+  // 高亮左侧选中卡片
+  document.querySelectorAll('.ticket-card').forEach(function (c) { c.classList.remove('active') })
+  var card = document.querySelector('.ticket-card[onclick*=\"' + tid + '\"]')
+  if (card) card.classList.add('active')
+
   var resp = await fetch('/api/admin/tickets/' + tid, { headers: authHeaders() })
-  var d = await resp.json(), t = d.ticket
+  var d = await resp.json(), t = d.ticket, msgs = d.messages || []
   var panel = $('#ticket-detail'); if (!panel) return
-  panel.style.display = 'block'
-  panel.innerHTML = '<h3>工单: ' + t.ticket_id + '</h3>'
-    + '<p><b>企业:</b> ' + t.enterprise_id + ' | <b>类型:</b> ' + t.type + ' | <b>优先级:</b> ' + t.priority + ' | <b>状态:</b> ' + t.status + '</p>'
-    + '<p><b>摘要:</b> ' + t.summary + '</p><p><b>详情:</b> ' + t.details + '</p>'
-    + '<p><b>创建:</b> ' + t.created_at + ' | <b>更新:</b> ' + t.updated_at + '</p>'
-    + '<div style="margin-top:8px">'
-    + '<button onclick="window._quickStatus(\'' + t.ticket_id + '\',\'processing\')">标记处理中</button> '
-    + '<button onclick="window._quickStatus(\'' + t.ticket_id + '\',\'pending_review\')">待审核</button> '
-    + '<button onclick="window._quickStatus(\'' + t.ticket_id + '\',\'resolved\')">已解决</button> '
-    + '<button onclick="window._quickStatus(\'' + t.ticket_id + '\',\'closed\')">关闭</button></div>'
-    + '<button onclick=\"document.getElementById(\'ticket-detail\').style.display=\'none\'\" style=\"margin-top:8px\">关闭</button>'
+  panel.innerHTML = '<div style=\"padding:4px\"><h3 style=\"margin-bottom:12px\">工单: ' + t.ticket_id + '</h3>'
+    + '<div class=\"ticket-meta\"><span>🏢 ' + (t.enterprise_id||'') + '</span><span>👤 ' + (t.user_id||'').slice(-12) + '</span><span>📝 ' + t.type + '</span><span>⚡ ' + t.priority + '</span><span>📊 ' + t.status + '</span></div>'
+    + '<p style=\"margin:8px 0;color:var(--text-secondary);font-size:13px\"><b>摘要:</b> ' + (t.summary||'') + '</p>'
+    + '<p style=\"margin:8px 0;color:var(--text-secondary);font-size:13px\"><b>详情:</b> ' + (t.details||'') + '</p>'
+    + '<div style=\"margin-bottom:12px\">'
+    + '<button onclick=\"window._quickStatus(\'' + t.ticket_id + '\',\'processing\')\" style=\"margin-right:4px\">处理中</button>'
+    + '<button onclick=\"window._quickStatus(\'' + t.ticket_id + '\',\'pending_review\')\" style=\"margin-right:4px\">待审核</button>'
+    + '<button onclick=\"window._quickStatus(\'' + t.ticket_id + '\',\'resolved\')\" style=\"margin-right:4px\">已解决</button>'
+    + '<button onclick=\"window._quickStatus(\'' + t.ticket_id + '\',\'closed\')\">关闭</button></div>'
+    + '<div id=\"ticket-chat\" style=\"border-top:1px solid var(--border);padding-top:12px\"><b>💬 对话记录</b><div id=\"ticket-msgs\" style=\"max-height:350px;overflow-y:auto;margin:8px 0\">加载中...</div>'
+    + '<div style=\"display:flex;gap:8px\"><input id=\"ticket-reply-input\" placeholder=\"输入回复...\" style=\"flex:1;padding:6px 10px;border:1px solid var(--border);border-radius:4px;font-size:13px\"><button onclick=\"window._replyTicket(\'' + t.ticket_id + '\')\">发送</button></div></div></div>'
+
+  _connectAdminWS(tid)
+  // 渲染对话历史
+  _renderMsgs(msgs)
+  // Enter 键发送
+  setTimeout(function () {
+    var inp = document.getElementById('ticket-reply-input')
+    if (inp) inp.addEventListener('keydown', function (e) { if (e.key === 'Enter') window._replyTicket(tid) })
+  }, 100)
+}
+
+window._closeTicketDetail = function () {
+  if (_wsAdmin) { _wsAdmin.close(); _wsAdmin = null }
+  var el = $('#ticket-detail'); if (el) el.innerHTML = '<div class=\"ticket-empty\">👈 点击左侧工单查看详情</div>'
+}
+
+function _scrollMsgs() {
+  var el = document.getElementById('ticket-msgs')
+  if (el) el.scrollTop = el.scrollHeight
+}
+
+function _renderMsgs(msgs) {
+  msgs = msgs || []
+  var html = ''
+  msgs.forEach(function (m) {
+    var isUser = m.role === 'user'
+    var content = m.content || ''
+    var isAdminReply = !isUser && content.indexOf('🎧') === 0
+    var label = isUser ? '🙋 用户' : (isAdminReply ? '🎧 人工回复' : '🤖 系统')
+    var bg = isUser ? 'background:#dbeafe;color:#1f2937;' : (isAdminReply ? 'background:#dcfce7;color:#1f2937;' : 'background:#f3f4f6;color:#1f2937;')
+    html += '<div class=\"ticket-msg\" style=\"margin:4px 0;padding:4px 8px;border-radius:6px;' + bg + '\"><b>' + label + ':</b> ' + content.slice(0,200) + '</div>'
+  })
+  var el = document.getElementById('ticket-msgs')
+  if (el) el.innerHTML = html || '<div style=\"color:var(--text-tertiary)\">暂无对话记录</div>'
+  _scrollMsgs()
+}
+
+window._replyTicket = async function (tid) {
+  var input = document.getElementById('ticket-reply-input')
+  if (!input) return
+  var content = input.value.trim()
+  if (!content) return
+
+  if (_wsAdmin && (_wsAdmin.readyState === WebSocket.OPEN || _wsAdmin.readyState === WebSocket.CONNECTING)) {
+    var sendFn = function () {
+      if (_wsAdmin.readyState === WebSocket.OPEN) {
+        _wsAdmin.send(JSON.stringify({ type: 'reply', content: content }))
+      } else { setTimeout(sendFn, 200) }
+    }
+    if (_wsAdmin.readyState === WebSocket.OPEN) { _wsAdmin.send(JSON.stringify({ type: 'reply', content: content })) }
+    else { setTimeout(sendFn, 200) }
+    input.value = ''
+    var el = document.getElementById('ticket-msgs')
+    if (el) el.innerHTML += '<div class=\"ticket-msg\" style=\"margin:4px 0;padding:4px 8px;border-radius:6px;background:#dcfce7;color:#1f2937;\"><b>🎧 我:</b> ' + content + '</div>'
+    _scrollMsgs()
+  } else {
+    showMsg('WebSocket 未连接，请刷新页面重试', false)
+  }
+}
+
+// 连接管理端 WebSocket
+function _connectAdminWS(tid) {
+  if (_wsAdmin) _wsAdmin.close()
+  var proto = location.protocol === 'https:' ? 'wss' : 'ws'
+  var url = proto + '://' + location.host + '/ws/admin/ticket/' + tid + '?token=' + encodeURIComponent(state.token)
+  _wsAdmin = new WebSocket(url)
+  _wsAdmin.onopen = function () { console.log('[Admin WS] connected to', tid) }
+  _wsAdmin.onmessage = function (e) {
+    try {
+      var d = JSON.parse(e.data)
+      if (d.type === 'chat') {
+        var el = document.getElementById('ticket-msgs')
+        if (el) el.innerHTML += '<div class=\"ticket-msg\" style=\"margin:4px 0;padding:4px 8px;border-radius:6px;background:#dbeafe;color:#1f2937;\"><b>🙋 用户:</b> ' + (d.content||'').slice(0,300) + '</div>'
+        _scrollMsgs()
+      }
+    } catch(ex) { console.error('[Admin WS] msg error', ex) }
+  }
+  _wsAdmin.onclose = function (e) { _wsAdmin = null; console.log('[Admin WS] closed', e.code) }
+  _wsAdmin.onerror = function (e) { console.error('[Admin WS] error') }
 }
 
 window._quickStatus = async function (tid, status) {
@@ -275,7 +403,7 @@ window._showAddKb = async function () {
   panel.style.display = 'block'
   var checks = ''
   ;(enterprises.enterprises||[]).forEach(function(e) {
-    checks += '<label style=\"display:block;margin:4px 0\"><input type=\"checkbox\" class=\"new-kb-ent\" value=\"' + e.enterprise_id + '\"> ' + (e.name||e.enterprise_id) + ' (' + e.enterprise_id + ')</label>'
+    checks += '<label style=\"display:flex;align-items:center;gap:6px;margin:4px 0;cursor:pointer\"><input type=\"checkbox\" class=\"new-kb-ent\" value=\"' + e.enterprise_id + '\"> ' + (e.name||e.enterprise_id) + ' (' + e.enterprise_id + ')</label>'
   })
   panel.innerHTML = '<h3>新建知识库</h3>'
     + '<input id=\"new-kb-name\" placeholder=\"知识库名称\"><br>'
@@ -311,7 +439,7 @@ window._assignKb = async function (kbId, currentEnts) {
   var checks = ''
   ;(enterprises.enterprises||[]).forEach(function(e) {
     var checked = curList.indexOf(e.enterprise_id) >= 0 ? ' checked' : ''
-    checks += '<label style=\"display:block;margin:4px 0\"><input type=\"checkbox\" class=\"kb-ent-check\" value=\"' + e.enterprise_id + '\"' + checked + '> ' + (e.name||e.enterprise_id) + ' (' + e.enterprise_id + ')</label>'
+    checks += '<label style=\"display:flex;align-items:center;gap:6px;margin:4px 0;cursor:pointer\"><input type=\"checkbox\" class=\"kb-ent-check\" value=\"' + e.enterprise_id + '\"' + checked + '> ' + (e.name||e.enterprise_id) + ' (' + e.enterprise_id + ')</label>'
   })
   panel.innerHTML = '<h3>分配企业</h3>' + checks
     + '<button onclick="window._saveAssignKb(\'' + kbId + '\',\'' + currentEnts + '\')">保存</button> '

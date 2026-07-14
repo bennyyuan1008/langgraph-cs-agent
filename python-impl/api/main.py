@@ -16,7 +16,7 @@ from typing import AsyncGenerator, Literal
 from pathlib import Path
 
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -119,6 +119,66 @@ class SessionStore:
 
 session_store = SessionStore()
 kb_store = KnowledgeBaseStore()
+
+
+# ── WebSocket 连接管理 ──────────────────────────────────
+
+class ConnectionManager:
+    """管理用户 session 和管理员 ticket 的 WebSocket 连接"""
+
+    def __init__(self):
+        self._sessions: dict[str, list[WebSocket]] = {}   # session_id → 用户连接
+        self._tickets: dict[str, list[WebSocket]] = {}    # ticket_id → 管理员连接
+
+    async def connect_user(self, ws: WebSocket, session_id: str):
+        await ws.accept()
+        self._sessions.setdefault(session_id, []).append(ws)
+
+    async def connect_admin(self, ws: WebSocket, ticket_id: str):
+        await ws.accept()
+        self._tickets.setdefault(ticket_id, []).append(ws)
+
+    def disconnect(self, ws: WebSocket):
+        for k, lst in list(self._sessions.items()):
+            if ws in lst:
+                lst.remove(ws)
+                if not lst:
+                    del self._sessions[k]
+                return
+        for k, lst in list(self._tickets.items()):
+            if ws in lst:
+                lst.remove(ws)
+                if not lst:
+                    del self._tickets[k]
+
+    async def push_to_admin(self, ticket_id: str, data: dict):
+        conns = self._tickets.get(ticket_id, [])
+        for ws in conns:
+            try:
+                await ws.send_json(data)
+            except Exception:
+                pass
+
+    async def push_to_user(self, session_id: str, data: dict):
+        conns = self._sessions.get(session_id, [])
+        for ws in conns:
+            try:
+                await ws.send_json(data)
+            except Exception:
+                pass
+
+    def session_ticket_map(self, session_id: str) -> str | None:
+        """查 session 对应的 escalated ticket_id"""
+        from agents.ticket_handler import TicketStore
+        ts = TicketStore(db_path=str(_DB_PATH))
+        tickets = ts.list_all(status="escalated", limit=1000)
+        for t in tickets:
+            if t.get("session_id") == session_id:
+                return t["ticket_id"]
+        return None
+
+
+ws_mgr = ConnectionManager()
 
 
 @asynccontextmanager
@@ -311,35 +371,34 @@ async def get_history(
     enterprise: dict = Depends(get_current_enterprise),
 ):
     """
-    获取对话历史 — 从 SqliteSaver checkpoint 读取。
+    获取对话历史 — 从 AsyncSqliteSaver checkpoint 读取。
     服务重启后历史不丢。
     """
     if graph is None:
         raise HTTPException(status_code=503, detail="系统初始化中")
 
-    try:
-        config = {"configurable": {"thread_id": f"{user_id}:{session_id}"}}
-        state = await graph.aget_state(config)
+    user_id = enterprise["user_id"]
+    # 先试新格式 user_id:session_id，再试旧格式 session_id（兼容旧数据）
+    for tid in (f"{user_id}:{session_id}", session_id):
+        try:
+            config = {"configurable": {"thread_id": tid}}
+            state = await graph.aget_state(config)
+            if state.values:
+                messages = state.values.get("messages", [])
+                history = []
+                for msg in messages:
+                    role = "user" if msg.type == "human" else "assistant"
+                    history.append({"role": role, "content": msg.content})
+                if history:
+                    return {"session_id": session_id, "messages": history}
+        except Exception:
+            continue
 
-        if state.values:
-            messages = state.values.get("messages", [])
-            # 转为前端需要的格式
-            history = []
-            for msg in messages:
-                role = "user" if msg.type == "human" else "assistant"
-                history.append({
-                    "role": role,
-                    "content": msg.content,
-                })
-            return {"session_id": session_id, "messages": history}
-        else:
-            return {"session_id": session_id, "messages": []}
-    except Exception:
-        # checkpoint 不存在时回退到 ShortTermMemory
-        history = await short_term_memory.get_history(
-            enterprise["enterprise_id"], enterprise["user_id"], session_id
-        )
-        return {"session_id": session_id, "messages": history}
+    # checkpoint 都没有，回退到 ShortTermMemory
+    history = await short_term_memory.get_history(
+        enterprise["enterprise_id"], user_id, session_id
+    )
+    return {"session_id": session_id, "messages": history}
 
 
 @app.get("/api/sessions")
@@ -349,6 +408,35 @@ async def list_sessions(
     """列出当前用户的历史会话"""
     sessions = session_store.list_by_user(enterprise["user_id"])
     return {"sessions": sessions}
+
+
+@app.put("/api/sessions/{session_id}")
+async def rename_session(
+    session_id: str,
+    data: dict,
+    enterprise: dict = Depends(get_current_enterprise),
+):
+    """重命名会话"""
+    import sqlite3
+    conn = sqlite3.connect(str(_DB_PATH))
+    conn.execute("UPDATE sessions SET first_message=? WHERE session_id=? AND user_id=?",
+                 (data.get("name", "")[:100], session_id, enterprise["user_id"]))
+    conn.commit(); conn.close()
+    return {"updated": True}
+
+
+@app.delete("/api/sessions/{session_id}")
+async def delete_session(
+    session_id: str,
+    enterprise: dict = Depends(get_current_enterprise),
+):
+    """删除会话"""
+    import sqlite3
+    conn = sqlite3.connect(str(_DB_PATH))
+    conn.execute("DELETE FROM sessions WHERE session_id=? AND user_id=?",
+                 (session_id, enterprise["user_id"]))
+    conn.commit(); conn.close()
+    return {"deleted": True}
 
 
 @app.get("/api/tools")
@@ -397,6 +485,20 @@ async def escalate_to_human(
     """用户转人工 — 创建 escalated 工单"""
     from agents.ticket_handler import TicketStore
     ts = TicketStore(db_path=str(_DB_PATH))
+
+    # 检查是否已有进行中的转人工工单（同一 session）
+    sid = request.session_id
+    if sid:
+        existing = ts.list_all(
+            enterprise_id=enterprise["enterprise_id"], limit=1000)
+        active = [t for t in existing
+                  if t.get("session_id") == sid
+                  and t.get("status") in ("escalated", "processing")]
+        if active:
+            t = active[0]
+            return {"ticket_id": t["ticket_id"], "status": t["status"],
+                    "message": f"已有进行中的工单 {t['ticket_id']}，请耐心等待人工客服回复"}
+
     ticket = ts.create(
         ticket_type="complaint",
         priority="urgent",
@@ -404,6 +506,7 @@ async def escalate_to_human(
         details=f"用户 {enterprise['username']} ({enterprise['user_id']}) 请求转人工客服",
         user_id=enterprise["user_id"],
         enterprise_id=enterprise["enterprise_id"],
+        session_id=request.session_id,
     )
     ts.update_status(ticket["ticket_id"], "escalated")
     return {
@@ -420,6 +523,80 @@ async def get_metrics():
         "agent_metrics": metrics.get_summary(),
         "tool_call_log": mcp_server.get_call_log(last_n=20),
     }
+
+
+# ── WebSocket 实时聊天 ──────────────────────────────────────
+
+@app.websocket("/ws/chat")
+async def ws_chat(websocket: WebSocket, token: str = "", session_id: str = ""):
+    """用户端 WebSocket —— 转人工后实时收发"""
+    from auth.jwt_handler import decode_access_token
+    payload = decode_access_token(token)
+    if not payload or not session_id:
+        await websocket.close(code=4001)
+        return
+    user_id = payload["user_id"]
+    thread_id = f"{user_id}:{session_id}"
+    await ws_mgr.connect_user(websocket, session_id)
+    try:
+        while True:
+            data = await websocket.receive_json()
+            content = (data.get("content", "") or "").strip()
+            if not content: continue
+            ticket_id = ws_mgr.session_ticket_map(session_id)
+            if not ticket_id:
+                # 工单可能还没创建完成或已被清理，消息照样写 checkpoint
+                await websocket.send_json({"type": "sent", "content": content})
+                continue
+            if graph:
+                try:
+                    from langchain_core.messages import HumanMessage
+                    config = {"configurable": {"thread_id": thread_id}}
+                    state = await graph.aget_state(config)
+                    msgs = list(state.values.get("messages", [])) if state.values else []
+                    msgs.append(HumanMessage(content=content))
+                    await graph.aupdate_state(config, {"messages": msgs})
+                except Exception: pass
+            await ws_mgr.push_to_admin(ticket_id, {"type": "chat", "content": content, "ticket_id": ticket_id})
+            await websocket.send_json({"type": "sent", "content": content})
+    except WebSocketDisconnect: pass
+    finally: ws_mgr.disconnect(websocket)
+
+
+@app.websocket("/ws/admin/ticket/{ticket_id}")
+async def ws_admin_ticket(websocket: WebSocket, ticket_id: str, token: str = ""):
+    """管理端 WebSocket —— 工单详情页实时收发"""
+    from auth.jwt_handler import decode_access_token
+    payload = decode_access_token(token)
+    if not payload or payload.get("role") != "admin":
+        await websocket.close(code=4001)
+        return
+    # 连接时查出对应的 session_id + user_id
+    from agents.ticket_handler import TicketStore
+    _ts = TicketStore(db_path=str(_DB_PATH))
+    _ticket = _ts.query(ticket_id)
+    _sid = _ticket.get("session_id", "") if _ticket else ""
+    _uid = _ticket.get("user_id", "") if _ticket else ""
+
+    await ws_mgr.connect_admin(websocket, ticket_id)
+    try:
+        while True:
+            data = await websocket.receive_json()
+            content = (data.get("content", "") or "").strip()
+            if not content: continue
+            if _sid and graph:
+                try:
+                    from langchain_core.messages import AIMessage
+                    config = {"configurable": {"thread_id": f"{_uid}:{_sid}"}}
+                    state = await graph.aget_state(config)
+                    msgs = list(state.values.get("messages", [])) if state.values else []
+                    msgs.append(AIMessage(content=f"🎧 [人工客服] {content}"))
+                    await graph.aupdate_state(config, {"messages": msgs})
+                except Exception: pass
+            await ws_mgr.push_to_user(_sid, {"type": "reply", "content": f"🎧 [人工客服] {content}"})
+            await websocket.send_json({"type": "sent", "content": content})
+    except WebSocketDisconnect: pass
+    finally: ws_mgr.disconnect(websocket)
 
 
 # ── 管理后台 API ─────────────────────────────────────────
@@ -440,6 +617,24 @@ async def admin_dashboard(
     pending = ticket_counts.get("created", 0) + ticket_counts.get("processing", 0)
     escalated = ticket_counts.get("escalated", 0)
 
+    # 每个企业的工单概况
+    ent_stats = []
+    for e in enterprises:
+        eid = e["enterprise_id"]
+        ec = ts.count_by_status(enterprise_id=eid)
+        ent_stats.append({
+            "enterprise_id": eid,
+            "name": e["name"],
+            "total": sum(ec.values()),
+            "today": ts.count_today(enterprise_id=eid),
+            "created": ec.get("created", 0),
+            "processing": ec.get("processing", 0),
+            "pending_review": ec.get("pending_review", 0),
+            "resolved": ec.get("resolved", 0),
+            "closed": ec.get("closed", 0),
+            "escalated": ec.get("escalated", 0),
+        })
+
     return {
         "enterprise_count": ent_count,
         "user_count": user_count,
@@ -449,6 +644,7 @@ async def admin_dashboard(
         "escalated_tickets": escalated,
         "ticket_by_status": ticket_counts,
         "enterprises": [{"id": e["enterprise_id"], "name": e["name"]} for e in enterprises],
+        "enterprise_stats": ent_stats,
     }
 
 
@@ -576,7 +772,19 @@ async def admin_get_ticket(
     ticket = ts.query(ticket_id)
     if not ticket:
         raise HTTPException(status_code=404, detail="工单不存在")
-    return {"ticket": ticket}
+    # 带上 checkpoint 对话消息
+    messages = []
+    sid = ticket.get("session_id", "")
+    uid = ticket.get("user_id", "")
+    if sid and graph:
+        try:
+            config = {"configurable": {"thread_id": f"{uid}:{sid}"}}
+            state = await graph.aget_state(config)
+            if state.values:
+                for msg in state.values.get("messages", []):
+                    messages.append({"role": "user" if msg.type == "human" else "assistant", "content": msg.content})
+        except Exception: pass
+    return {"ticket": ticket, "messages": messages}
 
 
 @app.put("/api/admin/tickets/{ticket_id}")

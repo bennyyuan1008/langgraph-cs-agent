@@ -82,21 +82,66 @@ body.admin-page {
 .admin-msg.ok { background: #dcfce7; color: #166534; border: 1px solid #86efac; }
 .admin-msg.err { background: #fef2f2; color: #991b1b; border: 1px solid #fecaca; }
 
-/* ── 统计卡片 ── */
-.stat-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
-  gap: 12px;
-  margin-bottom: 24px;
+/* ── 仪表盘 ── */
+.dash-hero {
+  display: flex; align-items: center; justify-content: space-between;
+  margin-bottom: 20px; flex-wrap: wrap; gap: 12px;
 }
-.stat-card {
+.dash-hero h2 { margin-bottom: 4px !important; }
+.dash-hero p { color: var(--text-secondary); font-size: 14px; }
+.dash-num { font-size: 22px; font-weight: 700; color: var(--primary); }
+
+.dash-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 14px;
+  margin-bottom: 28px;
+}
+.dash-card {
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  padding: 16px;
+  border-radius: 10px;
+  padding: 18px 16px;
   text-align: center;
+  transition: box-shadow var(--transition);
 }
-.stat-num { font-size: 28px; font-weight: 700; color: var(--primary); }
+.dash-card:hover { box-shadow: var(--shadow-md); }
+.dash-card-icon { font-size: 24px; margin-bottom: 6px; }
+.dash-card-num { font-size: 26px; font-weight: 700; color: var(--text-primary); }
+.dash-card-label { font-size: 13px; color: var(--text-secondary); margin-top: 2px; }
+
+.dash-row { display: flex; gap: 24px; flex-wrap: wrap; }
+.dash-col { flex: 1; min-width: 300px; }
+
+/* ── 图表 ── */
+.chart-box { padding: 8px 0; }
+.chart-row { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.chart-label { width: 80px; font-size: 13px; color: var(--text-secondary); text-align: right; flex-shrink: 0; }
+.chart-bar-bg { flex: 1; height: 20px; background: var(--border-light); border-radius: 10px; overflow: hidden; }
+.chart-bar-fill { height: 100%; border-radius: 10px; transition: width 0.4s ease; min-width: 2px; }
+.chart-num { width: 32px; font-size: 13px; font-weight: 600; color: var(--text-primary); text-align: left; }
+.chart-empty { padding: 24px; text-align: center; color: var(--text-tertiary); font-size: 14px; }
+
+/* ── 工单左右分栏 ── */
+.ticket-layout { display: flex; gap: 0; height: calc(100vh - 180px); min-height: 400px; }
+.ticket-left { width: 380px; min-width: 300px; border-right: 1px solid var(--border); display: flex; flex-direction: column; }
+.ticket-right { flex: 1; overflow-y: auto; padding: 0 0 0 20px; }
+
+.tickets-list { flex: 1; overflow-y: auto; padding-right: 12px; }
+.ticket-card { padding: 10px 12px; border-bottom: 1px solid var(--border); cursor: pointer; transition: background var(--transition); }
+.ticket-card:hover { background: var(--border-light); }
+.ticket-card.active { background: var(--primary-light); border-left: 3px solid var(--primary); }
+.ticket-card-urgent { border-left: 3px solid #ef4444; }
+.ticket-card-header { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+.ticket-card-header code { font-size: 11px; }
+.ticket-status-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+.ticket-card-body { font-size: 13px; color: var(--text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ticket-card-footer { font-size: 11px; color: var(--text-tertiary); margin-top: 4px; }
+
+.ticket-meta { display: flex; gap: 12px; flex-wrap: wrap; font-size: 12px; color: var(--text-secondary); margin-bottom: 8px; }
+.ticket-meta span { background: var(--border-light); padding: 2px 8px; border-radius: 10px; }
+
+.ticket-empty { text-align: center; color: var(--text-tertiary); padding: 40px; font-size: 14px; }
 
 /* ── 状态标签 ── */
 .status-tag {

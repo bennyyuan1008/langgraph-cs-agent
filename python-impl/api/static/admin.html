@@ -29,33 +29,49 @@
 
     <!-- 仪表盘 -->
     <section id="tab-dashboard" class="tab-content active">
-      <h2>📊 仪表盘</h2>
-      <div class="stat-grid" id="stats"></div>
-      <h3>工单状态分布</h3>
-      <div id="ticket-chart"></div>
-      <h3>企业概览</h3>
-      <table id="ent-summary"><thead><tr><th>企业 ID</th><th>名称</th></tr></thead><tbody></tbody></table>
+      <div class="dash-hero">
+        <div class="dash-hero-left">
+          <h2>📊 运营仪表盘</h2>
+          <p>客服系统整体运行状况</p>
+        </div>
+        <div class="dash-hero-right" id="dash-summary"></div>
+      </div>
+
+      <div class="dash-cards" id="stats"></div>
+
+      <div class="dash-row">
+        <div class="dash-col">
+          <h3>📈 工单状态分布</h3>
+          <div id="ticket-chart" class="chart-box"></div>
+        </div>
+        <div class="dash-col">
+          <h3>🏢 企业工单概况</h3>
+          <div id="ent-stats"></div>
+        </div>
+      </div>
     </section>
 
-    <!-- 工单处理 -->
+    <!-- 工单处理 — 左右分栏 -->
     <section id="tab-tickets" class="tab-content">
-      <h2>🎫 工单处理</h2>
-      <div class="filter-bar">
-        <select id="filter-enterprise"><option value="">全部企业</option></select>
-        <select id="filter-status">
-          <option value="">全部状态</option>
-          <option value="created">已创建</option><option value="processing">处理中</option>
-          <option value="pending_review">待审核</option>
-          <option value="resolved">已解决</option><option value="closed">已关闭</option>
-          <option value="escalated">已升级</option>
-        </select>
-        <button id="btn-filter-tickets">🔍 筛选</button>
+      <div class="ticket-layout">
+        <div class="ticket-left">
+          <div class="filter-bar">
+            <select id="filter-enterprise"><option value="">全部企业</option></select>
+            <select id="filter-status">
+              <option value="">全部状态</option>
+              <option value="escalated" selected>🚨 已升级</option>
+              <option value="created">已创建</option><option value="processing">处理中</option>
+              <option value="pending_review">待审核</option>
+              <option value="resolved">已解决</option><option value="closed">已关闭</option>
+            </select>
+            <button id="btn-filter-tickets">🔍 筛选</button>
+          </div>
+          <div id="tickets-list" class="tickets-list"></div>
+        </div>
+        <div class="ticket-right" id="ticket-detail">
+          <div class="ticket-empty">👈 点击左侧工单查看详情</div>
+        </div>
       </div>
-      <table class="data-table" id="tickets-table">
-        <thead><tr><th>工单号</th><th>企业</th><th>类型</th><th>优先级</th><th>状态</th><th>摘要</th><th>操作</th></tr></thead>
-        <tbody></tbody>
-      </table>
-      <div id="ticket-detail" class="detail-panel" style="display:none"></div>
     </section>
 
     <!-- 用户管理 -->

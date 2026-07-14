@@ -113,7 +113,10 @@ class TicketStore:
                 conn.execute(
                     "ALTER TABLE tickets ADD COLUMN enterprise_id TEXT NOT NULL DEFAULT 'legacy'"
                 )
-            # 旧 user_id 列已存在，但我们需要确认其语义兼容
+            if "session_id" not in columns:
+                conn.execute(
+                    "ALTER TABLE tickets ADD COLUMN session_id TEXT NOT NULL DEFAULT ''"
+                )
             conn.commit()
         finally:
             conn.close()
@@ -137,6 +140,10 @@ class TicketStore:
             result["enterprise_id"] = row["enterprise_id"]
         except (IndexError, KeyError):
             result["enterprise_id"] = "legacy"
+        try:
+            result["session_id"] = row["session_id"]
+        except (IndexError, KeyError):
+            result["session_id"] = ""
         return result
 
     def create(
@@ -147,6 +154,7 @@ class TicketStore:
         details: str,
         user_id: str,
         enterprise_id: str = "legacy",
+        session_id: str = "",
     ) -> dict:
         ticket_id = f"TK-{datetime.now().strftime('%Y%m%d')}-{uuid.uuid4().hex[:6].upper()}"
         now = datetime.now().isoformat()
@@ -155,10 +163,10 @@ class TicketStore:
             conn.execute(
                 """INSERT INTO tickets
                        (ticket_id, type, priority, status, summary, details,
-                        user_id, enterprise_id, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        user_id, enterprise_id, session_id, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (ticket_id, ticket_type, priority, TicketStatus.CREATED.value,
-                 summary, details, user_id, enterprise_id, now, now),
+                 summary, details, user_id, enterprise_id, session_id, now, now),
             )
             conn.commit()
         finally:
@@ -172,6 +180,7 @@ class TicketStore:
             "details": details,
             "user_id": user_id,
             "enterprise_id": enterprise_id,
+            "session_id": session_id,
             "created_at": now,
             "updated_at": now,
         })
