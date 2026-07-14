@@ -241,7 +241,15 @@ function _connectAdminWS(tid) {
       }
     } catch(ex) { console.error('[Admin WS] msg error', ex) }
   }
-  _wsAdmin.onclose = function (e) { _wsAdmin = null; console.log('[Admin WS] closed', e.code) }
+  _wsAdmin._tid = tid  // 记住 ticket_id 用于重连
+  _wsAdmin.onclose = function (e) {
+    _wsAdmin = null
+    console.log('[Admin WS] closed', e.code)
+    // 非主动关闭（不是切换工单），3s 后重连
+    if (e.code !== 1000 && e.code !== 1005) {
+      setTimeout(function () { if (!_wsAdmin && document.getElementById('ticket-detail').style.display !== 'none') _connectAdminWS(tid) }, 3000)
+    }
+  }
   _wsAdmin.onerror = function (e) { console.error('[Admin WS] error') }
 }
 
