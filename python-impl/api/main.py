@@ -551,10 +551,7 @@ async def ws_chat(websocket: WebSocket, token: str = "", session_id: str = ""):
                 try:
                     from langchain_core.messages import HumanMessage
                     config = {"configurable": {"thread_id": thread_id}}
-                    state = await graph.aget_state(config)
-                    msgs = list(state.values.get("messages", [])) if state.values else []
-                    msgs.append(HumanMessage(content=content))
-                    await graph.aupdate_state(config, {"messages": msgs})
+                    await graph.aupdate_state(config, {"messages": [HumanMessage(content=content)]})
                 except Exception: pass
             await ws_mgr.push_to_admin(ticket_id, {"type": "chat", "content": content, "ticket_id": ticket_id})
             await websocket.send_json({"type": "sent", "content": content})
@@ -588,10 +585,7 @@ async def ws_admin_ticket(websocket: WebSocket, ticket_id: str, token: str = "")
                 try:
                     from langchain_core.messages import AIMessage
                     config = {"configurable": {"thread_id": f"{_uid}:{_sid}"}}
-                    state = await graph.aget_state(config)
-                    msgs = list(state.values.get("messages", [])) if state.values else []
-                    msgs.append(AIMessage(content=f"🎧 [人工客服] {content}"))
-                    await graph.aupdate_state(config, {"messages": msgs})
+                    await graph.aupdate_state(config, {"messages": [AIMessage(content=f"🎧 [人工客服] {content}")]})
                 except Exception: pass
             await ws_mgr.push_to_user(_sid, {"type": "reply", "content": f"🎧 [人工客服] {content}"})
             await websocket.send_json({"type": "sent", "content": content})
