@@ -776,14 +776,17 @@ async def admin_get_ticket(
     messages = []
     sid = ticket.get("session_id", "")
     uid = ticket.get("user_id", "")
-    if sid and graph:
-        try:
-            config = {"configurable": {"thread_id": f"{uid}:{sid}"}}
-            state = await graph.aget_state(config)
-            if state.values:
-                for msg in state.values.get("messages", []):
-                    messages.append({"role": "user" if msg.type == "human" else "assistant", "content": msg.content})
-        except Exception: pass
+    if sid and uid and graph:
+        # 尝试多种 thread_id 格式
+        for tid in (f"{uid}:{sid}", sid):
+            try:
+                config = {"configurable": {"thread_id": tid}}
+                state = await graph.aget_state(config)
+                if state.values:
+                    for msg in state.values.get("messages", []):
+                        messages.append({"role": "user" if msg.type == "human" else "assistant", "content": msg.content})
+                    if messages: break
+            except Exception: continue
     return {"ticket": ticket, "messages": messages}
 
 
