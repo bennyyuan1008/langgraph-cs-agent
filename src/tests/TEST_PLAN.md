@@ -6,7 +6,7 @@
 source /mnt/workspace/venv/bin/activate
 pip install pytest pytest-asyncio pytest-mock
 
-cd /mnt/workspace/project/smart-cs-multi-agent-main/python-impl
+cd /mnt/workspace/project/smart-cs-multi-agent-main/src
 mkdir -p tests
 touch tests/__init__.py
 ```
@@ -39,7 +39,7 @@ import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import sys
-sys.path.insert(0, '/mnt/workspace/project/smart-cs-multi-agent-main/python-impl')
+sys.path.insert(0, '/mnt/workspace/project/smart-cs-multi-agent-main/src')
 
 from agents.intent_router import IntentRouterAgent, IntentCategory
 
@@ -260,7 +260,7 @@ test_gatekeeper_graph.py — 条件路由单元测试
 """
 
 import sys
-sys.path.insert(0, '/mnt/workspace/project/smart-cs-multi-agent-main/python-impl')
+sys.path.insert(0, '/mnt/workspace/project/smart-cs-multi-agent-main/src')
 
 from langgraph.graph import END
 
@@ -479,7 +479,7 @@ import sqlite3
 import tempfile
 import sys
 
-sys.path.insert(0, '/mnt/workspace/project/smart-cs-multi-agent-main/python-impl')
+sys.path.insert(0, '/mnt/workspace/project/smart-cs-multi-agent-main/src')
 
 import pytest
 

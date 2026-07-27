@@ -5,7 +5,7 @@
 ### Python版本
 
 ```bash
-cd python-impl
+cd src
 python -m venv venv
 source venv/bin/activate  # Windows: venv\Scripts\activate
 pip install -r requirements.txt
@@ -42,7 +42,7 @@ go run main.go
 
 ```bash
 # Python
-cd python-impl
+cd src
 docker build -t smart-cs-python .
 docker run -p 8000:8000 --env-file .env smart-cs-python
 

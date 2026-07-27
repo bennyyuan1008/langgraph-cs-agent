@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-sys.path.insert(0, '/mnt/workspace/project/smart-cs-multi-agent-main/python-impl')
+sys.path.insert(0, '/mnt/workspace/project/smart-cs-multi-agent-main/src')
 from agents.intent_router import IntentRouterAgent
 
 

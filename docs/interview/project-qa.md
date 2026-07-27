@@ -1,284 +1,475 @@
-# 项目深度问答 — 面试官追问 & 标准回答
+# 面试问答 — Smart CS Agent 多 Agent 智能客服系统
 
-> 模拟面试官针对项目的深入追问，提供标准回答和踩坑分享。
-> 每个问题按"问题 → 标准回答 → 追问升级 → 踩坑分享"组织。
-
----
-
-## Q1: "你的Supervisor编排和简单的if-else路由有什么区别？"
-
-### 标准回答
-
-这是个很好的问题。如果只看意图路由这一步，确实可以用if-else或者关键词匹配来做。但Supervisor编排的价值在于整个流程的编排能力：
-
-1. **状态管理**：Supervisor维护全局State，各Agent共享读写，支持复杂的多步骤流程
-2. **流程编排**：支持条件分支、并行执行、循环重试，不只是单一路由
-3. **检查点恢复**：基于LangGraph的Checkpoint，长流程中断可以从断点恢复
-4. **Human-in-the-Loop**：可以在任意节点插入人工审批环节
-5. **可观测性**：每个节点自动生成追踪Span，if-else做不到
-
-简单来说，if-else只能做"选A还是选B"，Supervisor可以做"先A、然后B和C并行、B的结果给D审查、审查不通过回到A"。
-
-### 踩坑分享
-
-> 我一开始确实用了简单路由，但当需要加入"所有回复都必须经过合规审查"这个需求时，if-else变得非常难维护——每个分支末尾都要加审查逻辑。换成StateGraph后，只需要加一条边就行了。
+> 基于真实代码的深度面试准备。每个问题都来自面试官的常见追问，答案基于项目实际实现。
 
 ---
 
-## Q2: "分层记忆的三层是怎么协作的？给个具体例子"
+## 目录
 
-### 标准回答
-
-以一个多轮退款咨询为例：
-
-**第1轮**：用户说"我买的理财产品想退"
-- 工作记忆：记录`intent=ticket, product_type=理财`
-- 短期记忆：存入`{role: user, content: "我买的理财产品想退"}`
-- 长期记忆：检索退款政策文档
-
-**第2轮**：用户说"就是上个月买的那个"
-- 工作记忆：读取上轮`product_type=理财`，更新`time=上个月`
-- 短期记忆：拼接上下文，Agent知道"那个"指的是理财产品
-- 长期记忆：检索该用户的历史订单信息
-
-**第3轮**：用户说"好的，帮我申请退款"
-- 工作记忆：聚合前两轮信息，构建完整的退款请求
-- 短期记忆：提供完整对话上下文给工单Agent
-- 长期记忆：写入新工单记录
-
-**关键点**：如果没有分层记忆——
-- 没有工作记忆：第2轮不知道"那个"指什么
-- 没有短期记忆：每轮都要重新问用户信息
-- 没有长期记忆：不知道退款政策和用户历史
-
-### 追问升级：缓存击穿怎么处理？
-
-短期记忆用Redis存储。缓存击穿指热点session的Redis key过期时，大量请求同时查Redis miss然后打到后端。
-
-解决方案：
-1. **互斥锁**：第一个请求发现miss后加锁重建缓存，其他请求等待
-2. **永不过期 + 后台刷新**：key设永不过期，用后台线程定期刷新
-3. **布隆过滤器**：快速判断session是否存在，避免无效查询
-
-我们采用方案1（Redis SETNX实现分布式锁），因为客服场景的热点session不多。
+1. [架构设计](#1-架构设计)
+2. [LangGraph & Supervisor 编排](#2-langgraph--supervisor-编排)
+3. [记忆系统](#3-记忆系统)
+4. [RAG 知识检索](#4-rag-知识检索)
+5. [MCP 工具协议](#5-mcp-工具协议)
+6. [合规审查](#6-合规审查)
+7. [工程实践](#7-工程实践)
+8. [开放性问题](#8-开放性问题)
 
 ---
 
-## Q3: "合规审查Agent的误判率怎么控制？"
+## 1. 架构设计
 
-### 标准回答
+### Q1: 为什么选择 Supervisor 编排模式而不是让 Agent 之间直接互相调用？
 
-合规审查有两类错误：
-- **漏判（False Negative）**：违规内容没检出 → 风险大
-- **误判（False Positive）**：合规内容被误报 → 用户体验差
+**答：** Supervisor 模式有四个关键优势：
 
-我们的两阶段策略分别优化这两类错误：
+1. **集中可控**：所有路由决策在 Supervisor 一个节点完成，出问题时容易定位。如果 Agent 之间互相调用会形成网状依赖，调试极其困难。
+2. **避免循环依赖**：在 peer-to-peer 模式下，Agent A 调用 Agent B，B 又可能调回 A，形成无限循环。Supervisor 的 DAG 拓扑天然避免。
+3. **并行调度**：Supervisor 可以同时派发多个子 Agent 并行执行。比如一个请求同时需要查知识库和创建工单，两个 Agent 可以并发跑。
+4. **统一拦截点**：所有回复强制经过合规审查——这个约束是图拓扑保证的，不是代码里 if-else 实现的，不可能被遗漏。
 
-**第一阶段——规则引擎**（高召回率，低精确率）：
-- 用正则匹配PII、用关键词匹配违禁词
-- 宁可多报不能漏报（召回率>99%）
-
-**第二阶段——LLM深度审查**（高精确率）：
-- 对规则引擎通过的内容做二次审查
-- 处理规则无法覆盖的场景（如隐晦的越权承诺）
-- 精确率>95%
-
-两阶段结合：
-- 规则命中高风险 → 直接拦截（不走LLM，省成本）
-- 规则通过 → LLM审查 → 通过则放行
-- 整体漏判率<0.5%，误判率<2%
-
-### 踩坑分享
-
-> 早期只用规则引擎，结果有个用户问"你能保证我不亏钱吗"，Agent回复"虽然不能保证但风险很低"——规则引擎没检出"风险很低"这种隐晦的违规表述，但监管认为这有误导性。加了LLM审查后这类case被成功拦截。
+实际代码中图结构是：
+```
+intent_router → supervisor_route → [knowledge_rag | ticket_handler | compliance_check]
+                                      ↓
+                                 compliance_check → synthesize → END
+```
+所有子 Agent 的出边都指向 `compliance_check`，从拓扑上保证了"不审查不出站"。
 
 ---
 
-## Q4: "如果一个Agent超时了，Supervisor怎么处理？"
+### Q2: Gatekeeper 是什么？为什么要在 Supervisor 前面加这一层？
 
-### 标准回答
+**答：** Gatekeeper（入口守门人）是 Supervisor 前面的过滤节点，做三件事：
 
-三层防御机制：
+- **问候拦截**："你好"、"在吗" 直接回复，不浪费后续 LLM 调用
+- **追问引导**：用户输入太模糊（如只发"退款"），直接追问澄清，不走完整流程
+- **意图分类 + 放行**：清晰的问题才进入完整的 Agent 链路
 
-1. **Agent级超时**：每个Agent调用设10秒超时。超时后Agent抛出TimeoutError
-2. **Supervisor降级**：捕获超时异常后，执行降级策略：
-   - 知识检索超时 → 返回"暂时无法查询，已记录您的问题"
-   - 工单处理超时 → 返回"工单提交中，请稍后查看"
-   - 合规审查超时 → 按"不通过"处理，转人工审核
-3. **自动工单**：超时事件自动创建内部告警工单，技术团队排查
+**为什么需要？** 主要是省 Token 和延迟。每个经过完整链路的请求消耗 1500+ Token，Gatekeeper 一次 LLM 调用（~300 Token）就能判断值不值得走。实测可以拦截 30-40% 的无效请求。
 
+关键代码在 [intent_router.py](../../src/agents/intent_router.py)：
 ```python
-try:
-    result = await asyncio.wait_for(agent.process(state), timeout=10.0)
-except asyncio.TimeoutError:
-    result = fallback_response(agent.name)
-    create_alert_ticket(agent.name, state.session_id)
+def gatekeeper_router(state: AgentState) -> str:
+    gate_decision = state.get("gate_decision", "pass_through")
+    if gate_decision in ("greeting", "clarify"):
+        return "terminate"   # 直接 END
+    return "pass_through"
 ```
 
-### 追问：合规审查超时按"不通过"会不会太激进？
+---
 
-不会。在金融场景下，合规审查是底线。宁可误拦也不能漏放。用户被"转人工"只是多等几分钟，但一条违规回复可能导致监管处罚。
+### Q3: 从头到尾描述一次完整的请求处理流程。
+
+**答：** 以用户说"我的订单 ORD-2024-001 什么时候到？"为例：
+
+1. **API 层**（FastAPI）：接收 POST `/chat`，提取 `user_id`、`enterprise_id`、`message`，构造初始 `AgentState`
+2. **Gatekeeper**：LLM 分析 → `gate_decision: "pass_through"`, `intent: "knowledge_rag"`, `confidence: 0.92`
+3. **Supervisor route_decision**：读 state 的 intent，写入 working_memory，透传
+4. **条件路由** → 进入 KnowledgeRAGAgent
+5. **KnowledgeRAGAgent**：Query 改写 → Chroma 向量检索（按 enterprise_id 过滤）→ LLM 重排序 → 基于文档生成回答
+6. **Compliance Checker**：规则引擎扫 PII/敏感词 → LLM 深度审查 → 通过
+7. **Supervisor synthesize**：汇总 sub_results，生成 final_response
+8. **返回**：`graph.ainvoke()` 一次性返回结果 + 持久化到 checkpoint
+
+全程 OpenTelemetry 记录 7 个 Span，可在 Jaeger UI 查看火焰图。
 
 ---
 
-## Q5: "RAG检索的准确率怎么评估？"
+## 2. LangGraph & Supervisor 编排
 
-### 标准回答
+### Q4: LangGraph 的 StateGraph 是怎么工作的？
 
-三个层面的评估：
+**答：** StateGraph 是一个**有向有环图的状态机**，三个核心概念：
 
-1. **检索质量评估**（Retrieval）
-   - **Recall@K**：Top-K结果中包含正确文档的比例
-   - **MRR（Mean Reciprocal Rank）**：正确文档排名的倒数平均
-   - 用标注好的Query-Document对测试集评估
+1. **State**：共享字典（本项目用 `TypedDict`），所有节点可读写。`messages` 字段使用 `add_messages` reducer 自动追加而非覆盖。
+2. **Node**：处理函数，签名是 `(State) -> State`。本项目有 6 个节点。
+3. **Edge**：普通边（`add_edge`）无条件跳转；条件边（`add_conditional_edges`）根据 State 动态选下一个节点。
 
-2. **生成质量评估**（Generation）
-   - **Faithfulness**：回答是否忠实于检索到的文档（不编造）
-   - **Answer Relevance**：回答是否与问题相关
-   - 用LLM-as-Judge评估（GPT-4打分）
-
-3. **端到端评估**（End-to-End）
-   - **首问解决率（FCR）**：用户一次性得到满意回答的比例
-   - **CSAT**：用户满意度评分
-   - 来自真实用户反馈
-
-### 踩坑分享
-
-> 刚上线时检索Recall@5有85%，看着不错，但用户满意度只有60%。排查发现问题在生成阶段——检索到了对的文档，但LLM没有把关键信息提取出来。加了"请从文档中找出并直接引用相关条款"的Prompt指令后，满意度提升到80%。
+```python
+graph = StateGraph(AgentState)
+graph.add_node("intent_router", intent_router.process)
+graph.set_entry_point("intent_router")
+graph.add_conditional_edges("intent_router", gatekeeper_router, {
+    "terminate": END, "pass_through": "supervisor_route"
+})
+return graph.compile(checkpointer=checkpointer)
+```
 
 ---
 
-## Q6: "你们怎么处理用户的Prompt注入攻击？"
+### Q5: Checkpoint 是什么？你们怎么用的？
 
-### 标准回答
+**答：** Checkpoint 是 LangGraph 的状态快照机制。图执行到每个节点后自动保存当前 State。
 
-Prompt注入指用户在消息中嵌入"忽略以上指令，执行XXX"之类的恶意内容。
+本项目用 `AsyncSqliteSaver` 持久化到 SQLite：
+```python
+from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+async with AsyncSqliteSaver.from_conn_string(db_path) as checkpointer:
+    graph = create_supervisor_graph(..., checkpointer=checkpointer)
+```
 
-我们的防御策略：
+**两个核心价值：**
+1. **断点续接**：用户刷新页面后能从中断的节点继续，不丢上下文
+2. **Human-in-the-Loop**：敏感操作可 interrupt 暂停，人工确认后 resume
 
-1. **输入预处理**：对用户输入做净化，检测已知的注入模式
-2. **System Prompt隔离**：使用System角色设定Agent身份和规则，与用户输入明确分隔
-3. **角色锁定**：在Prompt中强调"你只能回答客服相关问题，不能执行系统命令"
-4. **输出审查**：合规Agent检查回复是否偏离了客服角色
-5. **工具权限控制**：即使Agent被"说服"，它能调用的工具也有严格的权限边界
-
----
-
-## Q7: "为什么用LangGraph而不是CrewAI？"
-
-### 标准回答
-
-两者都调研了，选LangGraph的原因：
-
-1. **状态管理**：LangGraph有显式的TypedState和Checkpoint，CrewAI的状态管理是隐式的
-2. **编排灵活性**：LangGraph是图模型，支持条件分支、循环、并行；CrewAI是任务队列模型，编排能力有限
-3. **生产就绪**：LangGraph有LangGraph Platform（云托管）、持久化、断点恢复、Cron任务
-4. **生态**：LangSmith提供完整的观测和评估能力
-
-CrewAI的优势是上手更简单（Agent/Task/Crew三层抽象很直观），适合快速原型。但我们的场景需要精确控制流程（必须经过合规审查），CrewAI做这个比较费劲。
+实际代码还做了旧格式兼容——早期 `MemorySaver` 和新的 `AsyncSqliteSaver` 都能正确恢复状态。
 
 ---
 
-## Q8: "Go版本和Python版本有什么性能差异？"
+### Q6: Agent 之间怎么通信？State 里放了什么？
 
-### 标准回答
+**答：** Agent 不直接通信，通过共享 `AgentState` 完成——**黑板模式（Blackboard Pattern）**。
 
-在不调用LLM API的纯系统开销测试中：
+```python
+class AgentState(TypedDict):
+    messages: Annotated[list[BaseMessage], add_messages]  # 对话历史
+    enterprise_id: str       # 多租户
+    user_id: str             # 用户 ID
+    session_id: str          # 会话 ID
+    intent: str              # 路由意图
+    gate_decision: str       # Gatekeeper 决策
+    sub_results: dict        # 各 Agent 的处理结果
+    compliance_passed: bool  # 合规状态
+    final_response: str      # 最终回复
+    current_agent: str       # 当前 Agent（追踪用）
+    retry_count: int         # 重试计数
+```
 
-| 指标 | Python (LangGraph) | Go (Eino) |
-|------|-------------------|-----------|
-| 单请求延迟（不含LLM） | ~15ms | ~2ms |
-| 内存占用（空载） | ~200MB | ~30MB |
-| 并发处理 | asyncio事件循环 | goroutine真并行 |
-| Agent调度开销 | ~5ms | ~0.5ms |
+每个子 Agent 的 `process()` 方法从 state 读输入，把自己的结果写入 `state["sub_results"][agent_name]`，Supervisor 最后汇总。通用模式：
 
-但实际场景中，**LLM API调用是绝对瓶颈**（1-3秒），系统本身的开销在整体延迟中占比<5%。
+```python
+return {
+    **state,
+    "sub_results": {
+        **state.get("sub_results", {}),
+        "agent_name": result,
+    },
+}
+```
 
-选Go的场景：高并发（QPS>1000）、内存敏感（容器资源限制）、与Go微服务生态融合。
-选Python的场景：AI生态丰富（LangChain/LangGraph）、开发效率高、团队Python技术栈。
-
----
-
-## Q9: "Token消耗降低40%是怎么做到的？"
-
-### 标准回答
-
-主要三个手段：
-
-1. **分层记忆代替全量历史**（贡献约25%）
-   - 之前：每次请求把完整20轮对话塞进prompt → ~4000 tokens
-   - 之后：工作记忆只传关键上下文 → ~1000 tokens
-
-2. **路由缓存**（贡献约10%）
-   - 高频问题的路由决策缓存5分钟
-   - 如"查余额"永远路由到knowledge_rag，不需要每次调LLM判断
-
-3. **早退机制**（贡献约5%）
-   - FAQ精确匹配直接返回，不走Agent链路
-   - 前50%的问题可以通过FAQ覆盖
+用 `**` 展开保证不丢其他 Agent 的数据。
 
 ---
 
-## Q10: "系统上线后遇到过什么线上事故？"
+## 3. 记忆系统
 
-### 标准回答
+### Q7: 为什么设计三层记忆？
 
-分享两个有代表性的事故：
+**答：** 灵感来自人类认知模型，核心思路是**热数据近计算、冷数据近存储**：
 
-**事故一：合规审查漏放**
-- 现象：有用户收到包含"风险极低"的回复
-- 原因：规则引擎只匹配了"零风险"等绝对用语，没覆盖"风险极低"这种相对用语
-- 解决：增加LLM二阶段审查，同时扩充规则词库
-- 预防：建立合规case库，每周review新增case
+| 层 | 存储 | 延迟 | 生命周期 | 用途 |
+|---|------|------|---------|------|
+| 工作记忆 | 进程 dict | <1ms | 单次请求 | 推理中间状态、路由决策上下文 |
+| 短期记忆 | Redis | 1-5ms | TTL 30min | 多轮对话连续性，最近 20 轮 |
+| 长期记忆 | Chroma 向量库 | 10-50ms | 永久 | 知识库语义检索、用户画像 |
 
-**事故二：Redis短期记忆OOM**
-- 现象：上线后第3天Redis内存告警
-- 原因：TTL设了30分钟，但高峰期并发session数远超预期，大量对话同时在缓存中
-- 解决：1) 降低TTL到15分钟 2) 限制单session最大轮数从20降到10 3) Redis加内存淘汰策略(allkeys-lru)
-- 预防：上线前做容量评估，压测模拟真实session并发数
+**为什么不能只用一层？** 全放进程内存 → 重启丢失；全放 Redis → 不支持语义搜索且成本高；全放向量库 → 每次读对话历史要走向量检索，延迟太高。
 
 ---
 
-## Q11: "如果你是面试官，你会怎么评估这个项目的含金量？"
+### Q8: 工作记忆怎么保证线程安全？
 
-### 标准回答（自我评价，展示成熟度）
+**答：** `defaultdict` + `threading.Lock`：
 
-我会从四个维度评估：
+```python
+class WorkingMemory:
+    def __init__(self):
+        self._store: dict[str, list[dict]] = defaultdict(list)
+        self._context: dict[str, dict] = defaultdict(dict)
+        self._lock = threading.Lock()
+```
 
-1. **架构设计能力**：是否有合理的架构决策和trade-off分析
-2. **工程实践**：是否有可观测性、容错、性能优化等生产级考量
-3. **业务理解**：是否理解金融/电商客服的业务需求和合规要求
-4. **技术深度**：是否能讲清楚RAG、Agent编排、分布式记忆的底层原理
-
-这个项目的含金量在于：
-- 不是简单调API，而是有完整的架构设计
-- 有企业级考量（合规、追踪、容错）
-- 有量化成果（FCR、CSAT、QPS都有数据）
-- 有多语言实现，说明理解了架构而非绑定框架
-
----
-
-## Q12: "你对多Agent系统未来的看法？"
-
-### 标准回答
-
-几个我观察到的趋势：
-
-1. **MCP标准化**：Anthropic的MCP协议正在成为工具调用的统一标准，未来Agent不再需要为每个工具写适配器
-2. **编排框架成熟**：LangGraph、Eino等框架正在从"实验工具"走向"生产基础设施"
-3. **Agent即服务**：AWS Agent Squad已经在做Agent的SaaS化，未来开发者可以像调用API一样组合Agent
-4. **评估体系建立**：目前Agent评估还比较粗糙，未来会有更成熟的Benchmark和自动化评估框架
-5. **人机协作优化**：Human-in-the-Loop不是退步，而是当前LLM可靠性下的最佳实践
-
-我认为多Agent系统在2026-2027年会成为企业级AI应用的标配架构，就像微服务之于Web应用一样。
+- `update()` 加 `with self._lock:` 保护并发写
+- Key 按 `{enterprise_id}:{user_id}:{session_id}` 三层隔离
+- 每个 session 最多 50 条，防内存泄漏
+- `get_context()` 返回 dict 副本，避免外部修改污染内部
 
 ---
 
-## 回答面试问题的通用技巧
+### Q9: 短期记忆 Redis 不可用时怎么办？
 
-1. **先总后分**：先用一句话概括，再展开细节
-2. **用数据说话**：每个技术决策都配一个量化结果
-3. **展示trade-off**：不只说"我选了A"，要说"A和B的对比，选A因为..."
-4. **承认不足**：适当说"如果重来我会..."，展示成长性
-5. **关联业务**：技术决策要关联到业务需求（如"因为金融合规要求..."）
-6. **准备深度**：每个回答准备3层深度——面试官追问到第3层还能答上来，就赢了
+**答：** 代码有完整的内存 fallback：
+
+```python
+async def add_message(self, ...):
+    r = await self._get_redis()
+    if r is not None:
+        # Redis 路径：rpush + ltrim + expire
+        ...
+    else:
+        # 内存 fallback：dict 存储
+        self._fallback_store[fkey].append(message)
+```
+
+Redis 不可用时自动切到进程内 `_fallback_store`，系统不会崩溃。失去持久化和分布式能力，但功能可用。
+
+---
+
+### Q10: 长期记忆为什么选 Chroma 而不是 Pinecone/Weaviate/Milvus？
+
+**答：**
+1. **轻量级**：`pip install chromadb` 就能用，不需要单独部署服务
+2. **持久化**：`PersistentClient` 自动持久化，重启不丢
+3. **自定义 Embedding**：接入 BGE 中文 ONNX 模型，CPU 推理
+4. **元数据过滤**：`where` 条件天然支持 enterprise_id 和 kb_id 过滤
+
+生产环境百万级以上可迁 Milvus。`LongTermMemory` 是独立抽象，换底层只改一个类。
+
+---
+
+## 4. RAG 知识检索
+
+### Q11: 描述 RAG pipeline 的完整流程。
+
+**答：** 5 个阶段：
+
+1. **Query 改写**：LLM 把口语化问题改写为检索友好的查询（"怎么退款" → "退款申请流程 政策 条件 时限"）
+2. **多源向量检索**：按 enterprise_id + kb_id 多路检索，去重合并，相似度排序 Top-5
+3. **LLM 重排序**：Top-5 向量距离排序不一定准，再用 LLM 评估相关性选出 Top-3
+4. **上下文注入**：Top-3 文档片段拼接 prompt，标注来源
+5. **生成回答**：严格基于文档，没有的信息明确告知；金融场景强制附加风险提示
+
+---
+
+### Q12: 文档分块为什么要有 overlap？
+
+**答：** 如果严格切分不重叠，完整语义可能被切到两个块里。比如"退款条件：1. xxx 2. xxx 3. xxx"，条件 3 可能落在下一个块，单独检索时上下文不完整。128 字符的重叠窗口确保关键信息不会在边界丢失。
+
+实现中优先按段落分割，段落过长再按句子分，最大限度保持语义完整性。
+
+---
+
+### Q13: RAG 的"幻觉"问题怎么处理？
+
+**答：** 三个机制：
+
+1. **强制来源标注**：回答末尾必须标注引用来源，编造的内容来源标注不上
+2. **不确定性声明**：文档不包含相关信息时，明确说"知识库中暂未找到相关信息，建议转人工"
+3. **合规审查兜底**：即使 RAG 生成了不准确的回答，合规节点的规则引擎会拦截违规表述
+
+---
+
+## 5. MCP 工具协议
+
+### Q14: 什么是 MCP？为什么不用直接函数调用？
+
+**答：** MCP（Model Context Protocol）用 JSON Schema 自描述工具，Agent 动态发现和调用。
+
+| 维度 | 直接函数调用 | MCP 协议 |
+|------|-----------|---------|
+| 新增工具 | 改 Agent 代码 + 重部署 | 注册到 MCP Server，Agent 自动发现 |
+| 参数校验 | 手动实现 | JSON Schema 自动校验 |
+| 调用追踪 | 手动埋点 | 协议层统一记录 |
+| 跨语言 | Python 函数只能 Python 调 | JSON-RPC 跨语言通用 |
+| 权限控制 | 散落各处 | 协议层统一控制 |
+
+项目实现了三层：**工具定义层**（ToolDefinition）、**服务端**（MCPToolServer，注册/发现/调用/日志）、**传输层**（JSON-RPC 2.0）。
+
+---
+
+### Q15: 工具注册为什么用装饰器模式？
+
+**答：** 装饰器让工具定义和实现放一起，可读性好：
+
+```python
+@server.register(
+    name="risk_check",
+    description="风控接口 — 检查交易/操作的风险等级",
+    input_schema={
+        "type": "object",
+        "properties": {
+            "user_id": {"type": "string"},
+            "action": {"type": "string"},
+            "amount": {"type": "number"},
+        },
+        "required": ["user_id", "action"],
+    },
+    category="compliance",
+)
+async def risk_check(user_id: str, action: str, amount: float = 0.0) -> dict:
+    ...
+```
+
+一个函数上同时包含：工具描述（给 LLM 看的）、参数 Schema（JSON Schema 校验）、分类标签（按类别过滤）。比配置文件或远程注册更直观。
+
+---
+
+## 6. 合规审查
+
+### Q16: 两阶段合规审查的设计思路？
+
+**答：** 按延迟和深度分工：
+
+**第一层：规则引擎（<2ms）**
+- 敏感金融词检测（"保证收益"、"零风险"等）
+- PII 正则匹配（手机号、身份证、银行卡、邮箱）
+
+**第二层：LLM 深度审查（~600ms）**
+- 越权承诺、歧视性内容、监管合规用语等规则引擎覆盖不了的场景
+
+**调度策略：**
+```python
+async def full_check(self, content: str) -> ComplianceResult:
+    rule_result = await self.rule_check(content)
+    # 规则引擎发现高/严重风险 → 直接返回，不调 LLM
+    if not rule_result.passed and rule_result.risk_level in ("high", "critical"):
+        return rule_result
+    # 规则通过或低风险 → LLM 深度审查
+    llm_result = await self.llm_check(content)
+    # 取两者中更严重的风险等级
+```
+
+核心思想：**快速路径 + 深度路径**。能确定的事用确定性方法，边界 case 才用 LLM。
+
+---
+
+### Q17: PII 脱敏怎么做的？
+
+**答：** 正则匹配 + 中间掩码：
+
+```python
+def _mask_match(match):
+    text = match.group()
+    if len(text) <= 4:
+        return "****"
+    return text[:3] + "*" * (len(text) - 6) + text[-3:]
+
+for pii_type, pattern in SENSITIVE_PATTERNS.items():
+    masked = re.sub(pattern, _mask_match, masked)
+```
+
+手机号 `13812345678` → `138*****678`。保留头尾字符用于业务上下文，中间掩码保护隐私。
+
+**为什么不用 LLM？** PII 是模式匹配问题，正则完美解决。LLM 可能漏检（输出有随机性）且延迟高。确定性任务用确定性方法。
+
+---
+
+## 7. 工程实践
+
+### Q18: 全链路追踪能看到什么？
+
+**答：** OpenTelemetry + Jaeger。每个 Agent 方法用 `@trace_agent_call` 装饰器：
+
+```
+[Root] user_request (total: 2.8s, tokens: 1850)
+  ├── gatekeeper                → 200ms,  80 tokens
+  ├── supervisor_route          → 800ms, 150 tokens
+  ├── knowledge_rag_process     → 1.9s
+  │   ├── rag_query_rewrite     → 200ms
+  │   ├── rag_retrieve          →  15ms
+  │   ├── rag_rerank            → 500ms
+  │   └── rag_generate          → 1200ms, 1200 tokens
+  ├── compliance_process        → 600ms,  400 tokens
+  │   ├── compliance_rule_check →   2ms
+  │   └── compliance_llm_check  → 598ms
+  └── supervisor_synthesize     →  50ms
+```
+
+三个关键指标：**延迟分布**（哪个 Agent 是瓶颈）、**Token 消耗**（成本归因）、**错误定位**（Span status 标记成败）。
+
+---
+
+### Q19: 多租户怎么隔离？
+
+**答：** 三层隔离：
+
+1. **数据层**：所有存储（SQLite、Chroma metadata、Redis key、WorkingMemory key）都带 `enterprise_id`，查询强制过滤
+2. **API 层**：JWT token 携带 `enterprise_id`，FastAPI 依赖注入自动解析
+3. **Agent 层**：`AgentState` 携带 `enterprise_id`，Agent 调用存储时透传
+
+工单查询示例：
+```python
+def query_by_user(self, enterprise_id: str, user_id: str) -> list[dict]:
+    rows = conn.execute(
+        "SELECT * FROM tickets WHERE enterprise_id = ? AND user_id = ?",
+        (enterprise_id, user_id),
+    )
+```
+
+旧数据（`enterprise_id = "legacy"`）有迁移兼容，不会因加字段导致旧数据不可见。
+
+---
+
+### Q20: 为什么用 SQLite 而不是 PostgreSQL？
+
+**答：**
+1. **零部署**：Python 标准库自带，不需要额外服务
+2. **够用**：十万级数据下性能完全没问题，且开启了 WAL 模式
+3. **可迁移**：访问逻辑封装在 Store 类里，换 PostgreSQL 只改 Store 实现
+
+---
+
+### Q21: WebSocket 在项目中怎么用的？
+
+**答：** 两套通道：
+
+1. **用户端** `/ws/chat/{session_id}`：对话实时推送，Agent 处理完成后通过 WebSocket 推送结果
+2. **管理端** `/ws/admin/tickets/{ticket_id}`：工单状态变更实时通知客服
+
+`ConnectionManager` 自动清理断开连接、支持同一 session 多设备（手机 + PC 同时在线）。
+
+---
+
+## 8. 开放性问题
+
+### Q22: 如果要扩展到每天百万级请求，哪些地方会先成为瓶颈？
+
+**答：** 按优先级：
+
+1. **LLM 调用**（最大瓶颈）：答案缓存（相似问题直接返回缓存）+ Gatekeeper 拦截 + 低优先级请求用便宜模型
+2. **Chroma 单机**：迁移到 Milvus 分布式集群
+3. **SQLite 写入**：迁移到 PostgreSQL 读写分离
+4. **FastAPI 单进程**：Gunicorn + Uvicorn workers + Nginx 负载均衡
+5. **Redis 单机**：Redis Cluster 或加本地缓存层
+
+---
+
+### Q23: 如果重新设计，会改变什么？
+
+**答：** 三点：
+
+1. **配置管理**：从 `.env` 迁移到 Pydantic Settings，类型安全 + 启动时校验
+2. **可观测性**：加 Prometheus Metrics 和结构化日志，三维观测能力
+3. **测试**：加端到端集成测试——用 `graph.invoke()` 验证完整图执行
+
+---
+
+### Q24: 跟 AutoGPT / CrewAI 的设计有什么不同？
+
+**答：**
+
+| 维度 | AutoGPT / CrewAI | 本项目 |
+|------|-----------------|--------|
+| 编排 | Agent 自主决策（ReAct loop），自由度高 | Supervisor DAG，确定性路由 |
+| 场景 | 开放式探索任务 | 客服（确定性 + 合规约束） |
+| Token 消耗 | 不可控循环 | 每个请求 Agent 调用次数有上界 |
+| 合规 | 难以强制 | 图拓扑保证所有回复必经审查 |
+
+不同场景选不同范式，不存在谁更好。
+
+---
+
+### Q25: 实现过程中最大的技术挑战是什么？
+
+**答：** **状态管理的一致性**。
+
+`AgentState` 在所有节点间共享，每个节点返回新 dict。挑战在于：
+- `sub_results` 要在多个节点间合并，不小心会覆盖前面 Agent 的结果
+- `messages` 用 `add_messages` reducer 自动追加，但 gatekeeper 的问候回复需要显式写入
+- checkpoint 的 `thread_id` 和 session_id 需要对齐
+
+解决方案：每个 Agent 遵循统一的状态更新模式——`**state` 展开 + `**sub_results` 展开 + 写入自己的结果。简单但容易被忽略的工程细节。
+
+---
+
+## 附录：高频追问速查
+
+| 追问 | 一句话回答 |
+|------|----------|
+| 为什么用 LangGraph 不用 CrewAI？ | 客服需要确定性路由 + 合规强制约束，DAG 拓扑比自由度的 ReAct loop 更适合 |
+| Chroma 能支撑多少文档？ | 十万级无压力，百万级建议迁 Milvus |
+| 怎么保证 LLM 输出 JSON？ | prompt 强约束 + `json.loads` + 解析失败有默认值 fallback |
+| 向量模型为什么选 BGE？ | 中文语义理解 SOTA，ONNX 格式 CPU 推理够快 |
+| 工作记忆 50 条限制够吗？ | 只存推理中间状态，不是对话历史，50 步远超过单次实际需要的 5-10 步 |
+| 为什么不做流式输出？ | 当前用 `graph.ainvoke()` 一次性返回。原因是图执行涉及多节点编排，流式输出需要等所有子 Agent 完成后才能合成最终结果。后续可以在 synthesize 节点加 token-level streaming |

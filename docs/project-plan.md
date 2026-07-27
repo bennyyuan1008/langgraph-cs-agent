@@ -61,7 +61,7 @@ smart-cs-multi-agent/
 │       ├── baguwen.md                 # 八股文题库+答案
 │       └── project-qa.md             # 项目问答模拟
 │
-├── python-impl/                       # Python实现 (LangGraph)
+├── src/                       # Python实现 (LangGraph)
 │   ├── agents/
 │   │   ├── supervisor.py              # Supervisor编排Agent
 │   │   ├── intent_router.py           # 意图路由Agent

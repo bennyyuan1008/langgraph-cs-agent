@@ -4,7 +4,7 @@ import time
 import uuid
 import sys
 
-sys.path.insert(0, '/mnt/workspace/project/smart-cs-multi-agent-main/python-impl')
+sys.path.insert(0, '/mnt/workspace/project/smart-cs-multi-agent-main/src')
 
 import pytest
 from datetime import datetime

@@ -131,9 +131,16 @@ class ConnectionManager:
         self._tickets: dict[str, list[WebSocket]] = {}    # ticket_id → 管理员连接
 
     async def connect_user(self, ws: WebSocket, session_id: str):
+        # 清理已断开的旧连接，防止重复推送
+        from starlette.websockets import WebSocketState
+        self._sessions[session_id] = [w for w in self._sessions.get(session_id, [])
+                                       if w.state != WebSocketState.DISCONNECTED]
         self._sessions.setdefault(session_id, []).append(ws)
 
     async def connect_admin(self, ws: WebSocket, ticket_id: str):
+        from starlette.websockets import WebSocketState
+        self._tickets[ticket_id] = [w for w in self._tickets.get(ticket_id, [])
+                                     if w.state != WebSocketState.DISCONNECTED]
         self._tickets.setdefault(ticket_id, []).append(ws)
 
     def disconnect(self, ws: WebSocket):
@@ -507,6 +514,19 @@ async def escalate_to_human(
         session_id=request.session_id,
     )
     ts.update_status(ticket["ticket_id"], "escalated")
+
+    # 同步写 sessions 表（仅当该 session 尚未存在时）
+    if sid:
+        import sqlite3
+        conn = sqlite3.connect(str(_DB_PATH))
+        existing = conn.execute("SELECT 1 FROM sessions WHERE session_id=? AND user_id=?", (sid, enterprise["user_id"])).fetchone()
+        if not existing:
+            conn.execute(
+                "INSERT INTO sessions (session_id,user_id,enterprise_id,first_message,msg_count,created_at,updated_at) VALUES (?,?,?,?,?,?,?)",
+                (sid, enterprise["user_id"], enterprise["enterprise_id"], (request.reason or "转人工")[:100], 1, datetime.now().isoformat(), datetime.now().isoformat()))
+            conn.commit()
+        conn.close()
+
     return {
         "ticket_id": ticket["ticket_id"],
         "status": "escalated",
@@ -542,18 +562,23 @@ async def ws_chat(websocket: WebSocket, token: str = "", session_id: str = ""):
             data = await websocket.receive_json()
             content = (data.get("content", "") or "").strip()
             if not content: continue
-            ticket_id = ws_mgr.session_ticket_map(session_id)
-            if not ticket_id:
-                # 工单可能还没创建完成或已被清理，消息照样写 checkpoint
-                await websocket.send_json({"type": "sent", "content": content})
-                continue
+
+            # 写 checkpoint（无论有没有工单都写）
             if graph:
                 try:
                     from langchain_core.messages import HumanMessage
-                    config = {"configurable": {"thread_id": thread_id}}
-                    await graph.aupdate_state(config, {"messages": [HumanMessage(content=content)]})
-                except Exception: pass
-            await ws_mgr.push_to_admin(ticket_id, {"type": "chat", "content": content, "ticket_id": ticket_id})
+                    await graph.aupdate_state(
+                        {"configurable": {"thread_id": thread_id}},
+                        {"messages": [HumanMessage(content=content)]},
+                        as_node="intent_router",
+                    )
+                except Exception as e:
+                    import logging
+                    logging.getLogger("ws").error(f"写 checkpoint 失败: {e}")
+
+            ticket_id = ws_mgr.session_ticket_map(session_id)
+            if ticket_id:
+                await ws_mgr.push_to_admin(ticket_id, {"type": "chat", "content": content, "ticket_id": ticket_id})
             await websocket.send_json({"type": "sent", "content": content})
     except WebSocketDisconnect: pass
     finally: ws_mgr.disconnect(websocket)
@@ -584,9 +609,14 @@ async def ws_admin_ticket(websocket: WebSocket, ticket_id: str, token: str = "")
             if _sid and graph:
                 try:
                     from langchain_core.messages import AIMessage
-                    config = {"configurable": {"thread_id": f"{_uid}:{_sid}"}}
-                    await graph.aupdate_state(config, {"messages": [AIMessage(content=f"🎧 [人工客服] {content}")]})
-                except Exception: pass
+                    await graph.aupdate_state(
+                        {"configurable": {"thread_id": f"{_uid}:{_sid}"}},
+                        {"messages": [AIMessage(content=f"🎧 [人工客服] {content}")]},
+                        as_node="intent_router",
+                    )
+                except Exception as e:
+                    import logging
+                    logging.getLogger("ws").error(f"写 checkpoint 失败: {e}")
             await ws_mgr.push_to_user(_sid, {"type": "reply", "content": f"🎧 [人工客服] {content}"})
             await websocket.send_json({"type": "sent", "content": content})
     except WebSocketDisconnect: pass

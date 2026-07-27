@@ -150,8 +150,13 @@ window._viewTicket = async function (tid) {
   var card = document.querySelector('.ticket-card[onclick*=\"' + tid + '\"]')
   if (card) card.classList.add('active')
 
-  var resp = await fetch('/api/admin/tickets/' + tid, { headers: authHeaders() })
-  var d = await resp.json(), t = d.ticket, msgs = d.messages || []
+  try {
+    var resp = await fetch('/api/admin/tickets/' + tid, { headers: authHeaders() })
+    var d = await resp.json()
+  } catch (e) { console.error('viewTicket fetch error', e); return }
+
+  var t = d.ticket, msgs = d.messages || []
+  if (!t) { var panel2 = $('#ticket-detail'); if (panel2) panel2.innerHTML = '<div class=\"ticket-empty\">工单不存在或已被删除</div>'; return }
   var panel = $('#ticket-detail'); if (!panel) return
   panel.innerHTML = '<div style=\"padding:4px\"><h3 style=\"margin-bottom:12px\">工单: ' + t.ticket_id + '</h3>'
     + '<div class=\"ticket-meta\"><span>🏢 ' + (t.enterprise_id||'') + '</span><span>👤 ' + (t.user_id||'').slice(-12) + '</span><span>📝 ' + t.type + '</span><span>⚡ ' + t.priority + '</span><span>📊 ' + t.status + '</span></div>'
@@ -207,21 +212,28 @@ window._replyTicket = async function (tid) {
   var content = input.value.trim()
   if (!content) return
 
-  if (_wsAdmin && (_wsAdmin.readyState === WebSocket.OPEN || _wsAdmin.readyState === WebSocket.CONNECTING)) {
-    var sendFn = function () {
-      if (_wsAdmin.readyState === WebSocket.OPEN) {
-        _wsAdmin.send(JSON.stringify({ type: 'reply', content: content }))
-      } else { setTimeout(sendFn, 200) }
-    }
-    if (_wsAdmin.readyState === WebSocket.OPEN) { _wsAdmin.send(JSON.stringify({ type: 'reply', content: content })) }
-    else { setTimeout(sendFn, 200) }
-    input.value = ''
-    var el = document.getElementById('ticket-msgs')
-    if (el) el.innerHTML += '<div class=\"ticket-msg\" style=\"margin:4px 0;padding:4px 8px;border-radius:6px;background:#dcfce7;color:#1f2937;\"><b>🎧 我:</b> ' + content + '</div>'
-    _scrollMsgs()
-  } else {
-    showMsg('WebSocket 未连接，请刷新页面重试', false)
+  // WS 未连就先连，再等 500ms 重试发送
+  if (!_wsAdmin || (_wsAdmin.readyState !== WebSocket.OPEN && _wsAdmin.readyState !== WebSocket.CONNECTING)) {
+    _connectAdminWS(tid)
   }
+  input.value = ''
+  var el = document.getElementById('ticket-msgs')
+  if (el) el.innerHTML += '<div class=\"ticket-msg\" style=\"margin:4px 0;padding:4px 8px;border-radius:6px;background:#dcfce7;color:#1f2937;\"><b>🎧 我:</b> ' + content + '</div>'
+  _scrollMsgs()
+
+  // 等 WS 就绪后发送，最多重试 10 次（2s）
+  var retries = 0
+  var trySend = function () {
+    if (_wsAdmin && _wsAdmin.readyState === WebSocket.OPEN) {
+      _wsAdmin.send(JSON.stringify({ type: 'reply', content: content }))
+    } else if (retries < 10) {
+      retries++
+      setTimeout(trySend, 200)
+    } else {
+      showMsg('发送失败，请刷新页面重试', false)
+    }
+  }
+  trySend()
 }
 
 // 连接管理端 WebSocket
