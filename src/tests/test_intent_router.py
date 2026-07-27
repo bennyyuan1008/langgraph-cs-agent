@@ -1,11 +1,12 @@
 """test_intent_router.py — Query Alignment 核心逻辑"""
 import json
+import pathlib
 import sys
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-sys.path.insert(0, '/mnt/workspace/project/smart-cs-multi-agent-main/src')
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 from agents.intent_router import IntentRouterAgent
 
 

@@ -1,6 +1,6 @@
 """test_gatekeeper_graph.py — 条件路由单元测试"""
-import sys
-sys.path.insert(0, '/mnt/workspace/project/smart-cs-multi-agent-main/src')
+import sys, pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 from agents.supervisor import gatekeeper_router
 
 

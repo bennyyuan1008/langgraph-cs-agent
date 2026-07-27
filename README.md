@@ -3,9 +3,7 @@
 > A production-grade multi-agent customer service system powered by LangGraph — featuring supervisor orchestration, RAG knowledge retrieval, tiered memory, MCP tool protocol, and OpenTelemetry tracing.
 
 [![Python](https://img.shields.io/badge/Python-3.11+-blue?logo=python)](https://www.python.org/)
-[![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688?logo=fastapi)](https://fastapi.tiangolo.com/)
 [![LangGraph](https://img.shields.io/badge/LangGraph-0.2+-green)](https://github.com/langchain-ai/langgraph)
-[![Docker](https://img.shields.io/badge/Docker-Ready-2496ED?logo=docker)](https://www.docker.com/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
 
 ---
@@ -32,6 +30,7 @@ Smart CS Agent is a multi-agent intelligent customer service system designed for
 - **Tiered memory** (working → short-term → long-term) — balances latency and persistence, inspired by human cognitive models
 - **MCP (Model Context Protocol)** for tool calling — standardized JSON Schema tool definitions so agents auto-discover capabilities without hardcoded dispatch logic
 - **Every response passes compliance** — rule engine (fast path, <2ms) + LLM review (thorough path, ~600ms) for financial-grade safety
+- **Multi-tenant** by design — data, API, and agent layers all isolate by `enterprise_id`, supporting both KB-level and enterprise-level data boundaries
 
 ---
 
@@ -174,6 +173,19 @@ Designed for financial scenarios:
 - **Access control** — prevents prompt injection and privilege escalation
 - **Two-tier review** — rule engine (fast, <2ms) + LLM review (thorough, ~600ms)
 
+### 7. Multi-Tenant Architecture
+
+All data is isolated by `enterprise_id` across tiers:
+
+| Layer | Isolation | Implementation |
+|-------|-----------|----------------|
+| **API** | JWT-scoped | `get_current_enterprise` dependency injects `enterprise_id` from token |
+| **Agents** | State propagation | `enterprise_id` flows through `AgentState`, agents pass it to storage |
+| **Knowledge** | KB-level | Labels with `(enterprise_id, kb_id)`, queries filtered by `where` clause |
+| **Memory** | Redis/Chroma | Key prefix `{enterprise_id}:{user_id}:{session_id}` |
+| **Tickets** | SQLite | `enterprise_id` column, queries filtered by tenant |
+| **Checkpoints** | LangGraph | `thread_id` embeds `user_id` to separate checkpoint namespaces |
+
 ---
 
 ## 🛠️ Tech Stack
@@ -237,8 +249,8 @@ cp .env.example .env
 #   OPENAI_API_KEY=your-key
 #   OPENAI_BASE_URL=https://api.openai.com/v1
 
-# Start the server (default port 8001; use PORT to override)
-PORT=8000 python -m api.main
+# Start the server
+uvicorn api.main:app --reload --port 8000
 ```
 
 ### Test the API

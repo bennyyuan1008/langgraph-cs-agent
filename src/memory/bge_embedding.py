@@ -34,7 +34,7 @@ class BGEOnnxEmbedding:
 
     def __init__(
         self,
-        model_dir: str = "/mnt/workspace/bge-small-zh-onnx",
+        model_dir: str = "./models/bge-small-zh-onnx",
         max_length: int = 512,
     ):
         if ort is None:

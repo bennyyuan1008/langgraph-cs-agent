@@ -2,9 +2,10 @@
 import sqlite3
 import time
 import uuid
+import pathlib
 import sys
 
-sys.path.insert(0, '/mnt/workspace/project/smart-cs-multi-agent-main/src')
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
 import pytest
 from datetime import datetime

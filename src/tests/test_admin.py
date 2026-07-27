@@ -1,6 +1,6 @@
 """test_admin.py — 管理后台单元测试"""
-import sys
-sys.path.insert(0, '/mnt/workspace/project/smart-cs-multi-agent-main/src')
+import sys, pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
 import pytest
 import uuid
